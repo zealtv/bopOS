@@ -1,0 +1,429 @@
+/* The Seats map's UNPLACED strip: an HTML tray of chips under the drawing.
+   Chips keep one screen size at any room size; js/spatial.js fills the strip. */
+
+.seat-map-tray {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  background: var(--canvas-alt);
+}
+.seat-map-tray .label-section {
+  flex: none;
+  margin: 0;
+  white-space: nowrap;
+}
+.seat-map-tray .label-section b {
+  margin-left: 4px;
+  color: var(--text);
+}
+.seat-map-chips {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-height: 68px;
+  overflow-y: auto;
+}
+.seat-map-note {
+  color: var(--dim);
+  font-size: 12px;
+}
+/* A Seat drag is under way: the strip is the place to drop to unplace. */
+.seat-map-tray.seat-map-armed {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--canvas-alt));
+}
+.seat-map-tray.seat-map-drop {
+  background: color-mix(in srgb, var(--accent) 28%, var(--canvas-alt));
+}
+.seat-map-chip {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 0;
+  border: 1.5px solid #0b0e11;
+  border-radius: 50%;
+  background: #45d483;
+  color: #091015;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: grab;
+  touch-action: pan-x;   /* a finger on a chip still scrolls the strip; the drag slop tells them apart */
+}
+.seat-map-chip.seat-map-selected {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+/* The copy of a chip that follows the pointer during a drag. */
+.seat-map-chip.seat-map-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  margin: -14px 0 0 -14px;
+  pointer-events: none;
+  box-shadow: 0 4px 12px #0007;
+}
+.seat-map-chip.seat-map-ghost.seat-map-off {
+  opacity: 0.45;
+}
+@media (max-width: 700px) {
+  .seat-map-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+}
+@media (pointer: coarse) {
+  .seat-map-chip {
+    width: 36px;
+    height: 36px;
+  }
+}
+.seat-map-chip.seat-map-offline {
+  filter: saturate(0.2);
+}
+.seat-map-chip.seat-map-selected {
+  filter: none;
+}
+
+/* The drawing: one pixel group per positioned thing keeps markers screen-sized
+   (js/spatial-camera.js sets the scale). A finger drag on the map must not scroll
+   the page. */
+#spatial {
+  touch-action: none;
+}
+/* The selected Seat: a 3 px ring and a soft disc in the accent colour. */
+.seat-map-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3px;
+  pointer-events: none;
+}
+.seat-map-halo {
+  fill: color-mix(in srgb, var(--accent) 22%, transparent);
+  stroke: none;
+  pointer-events: none;
+}
+.seat-map-hover:not(.seat-map-chip) {
+  background: var(--hover);
+}
+.seat-map-chip.seat-map-hover {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+#spatial .seat-map-hover .element-dot {
+  stroke: var(--accent);
+  stroke-width: 2px;
+}
+.seat-map-pulse {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3px;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: seat-map-pulse 700ms ease-out 2;
+}
+@keyframes seat-map-pulse {
+  from { opacity: 0.9; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.8); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .seat-map-pulse { animation: none; opacity: 0.7; }
+}
+
+/* Focus is painted by the dot inside its pixel group. An outline on the
+   outer Seat group uses room units and becomes hundreds of pixels at zoom. */
+#spatial .seat-map-seats > .node:focus-visible {
+  outline: none;
+}
+
+/* Camera actions sit beside the tray, clear of the floor and its markers. */
+.seat-map-footer { display: flex; align-items: center; gap: 8px; }
+.seat-map-footer .seat-map-tray { flex: 1; min-width: 0; }
+.seat-map-controls { display: flex; flex: none; gap: 4px; }
+.seat-map-controls button { min-width: 32px; min-height: 32px; }
+#spatial.seat-map-panning { cursor: grabbing; }
+@media (pointer: coarse) {
+  .seat-map-controls button { min-width: 44px; min-height: 40px; }
+}
+
+/* ---- The Seats tab's page layout ----
+   The tab fills the window, using the height sum the Control tab uses (the app
+   header, the 33 px tab bar, the Monitor dock's reserved height and the install
+   notice), so the page stops scrolling. A strip across the top holds the title,
+   the room fields and the points row; below it the map card and the sidebar sit
+   side by side, or stack on a narrow window. js/dashboard-seats.js sets
+   data-layout and the --seats-* sizes from SpatialCamera.layoutFor. The list and
+   the Seat workspace scroll inside themselves. */
+.seats-tab {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: none;
+  height: calc(100vh - var(--app-header-height, 40px) - 33px - var(--monitor-reserved-height, 45px) - var(--installation-notice-height, 0px));
+  min-height: 420px;
+  overflow: hidden;
+}
+.seats-tab > .seats-strip,
+.seats-tab .seats-work {
+  box-sizing: border-box;
+  width: min(100%, var(--seats-tab-w, 100%));
+  margin: 0;
+}
+.seats-strip {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.seats-strip .section-head {
+  display: contents;
+}
+.seats-strip .title-tab {
+  align-self: center;
+  margin: 0;
+}
+.seats-strip #point-toolbar {
+  flex: 1 1 320px;
+  align-items: center;
+  margin-top: 0;
+}
+.seats-work {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+}
+.seats-work > #spatial-section,
+.seats-work > .seat-sidebar {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.seats-work > #spatial-section {
+  flex: 0 0 var(--seats-map-w, 60%);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+.seats-tab #spatial {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  margin-top: 0;
+}
+.seats-work > .seat-sidebar {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+.seat-sidebar .sidebar-tabs {
+  flex: none;
+  margin-bottom: 12px;
+}
+.seat-sidebar .sidebar-tabs button {
+  min-height: 36px;
+}
+.seat-list-pane .seat-roster-filter {
+  margin-top: 8px;
+}
+.seat-list-pane .seat-roster-filter input {
+  padding: 7px 9px;
+}
+#seat-sidebar-panel,
+#group-sidebar-panel {
+  flex: 1;
+  min-height: 0;
+}
+#seat-sidebar-panel:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+#group-sidebar-panel {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* Under 700 px the list and the workspace stack and share the sidebar about
+   evenly (the list a little more, its header and filter being part of it), each
+   scrolling inside itself. With no Seat selected the list takes it all. */
+.seat-list-pane {
+  flex: 1.7 1 0;
+  min-height: 150px;
+  display: flex;
+  flex-direction: column;
+}
+.seat-list-pane > .seat-roster-list {
+  flex: 1;
+  min-height: 60px;
+}
+#seat-detail {
+  flex: 1 1 0;
+  min-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.seat-list-pane > .seat-roster-list {
+  margin-top: 4px;
+}
+#seat-detail {
+  margin-top: 6px;
+}
+#seat-detail:not(:has(.seat-inspector-section)) {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+/* The sidebar's content box is 30 px narrower than the card: 700 px of sidebar. */
+@container (min-width: 670px) {
+  #seat-sidebar-panel:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0 18px;
+  }
+  #seat-detail {
+    max-height: none;
+    min-height: 0;
+    margin-top: 0;
+    padding-left: 18px;
+    border-top: 0;
+    border-left: 1px solid var(--hairline);
+  }
+}
+
+/* Stacked: the map card on top, sticking while the rest scrolls under it. */
+.seats-tab[data-layout="stack"] {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.seats-tab[data-layout="stack"] > .seats-strip,
+.seats-tab[data-layout="stack"] .seats-work {
+  width: auto;
+}
+.seats-tab[data-layout="stack"] > .seats-strip {
+  margin-bottom: 12px;
+}
+.seats-tab[data-layout="stack"] .seats-work {
+  display: block;
+}
+.seats-tab[data-layout="stack"] #spatial-section {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  box-shadow: 0 6px 14px #0004;
+}
+.seats-tab[data-layout="stack"] #spatial {
+  flex: none;
+  height: var(--seats-stage-h, 300px);
+}
+.seats-tab[data-layout="stack"] .seat-sidebar {
+  margin-top: 12px;
+}
+.seats-tab[data-layout="stack"] #seat-sidebar-panel {
+  grid-template-rows: auto;
+}
+.seats-tab[data-layout="stack"] .seat-roster-list {
+  max-height: 300px;
+  flex: none;
+}
+.seats-tab[data-layout="stack"] .seat-list-pane {
+  flex: none;
+}
+.seats-tab[data-layout="stack"] #seat-detail {
+  flex: none;
+  max-height: none;
+  overflow: visible;
+}
+@media (max-width: 700px) {
+  .seats-strip {
+    padding: 10px;
+  }
+}
+
+/* The divider between the map card and the sidebar: it sits in the 16 px gap, side by
+   side only. Its left edge follows the map column's width. The hit area paints nothing;
+   the grip it shows is a small card (panel face, line border), since anything drawn
+   straight onto the ground breaks design-language §12 (verify_ground_and_card.py). */
+.seats-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--seats-map-w, 60%) + 2px);
+  width: 12px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+}
+.seats-divider::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 48px;
+  margin: -24px 0 0 -3px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+}
+.seats-divider:hover::after,
+.seats-divider:focus-visible::after,
+.seats-divider.dragging::after {
+  border-color: var(--accent, #6aa9ff);
+  background: var(--accent, #6aa9ff);
+}
+.seats-divider:focus-visible {
+  outline: 2px solid var(--accent, #6aa9ff);
+  outline-offset: -2px;
+}
+.seats-tab[data-layout="stack"] .seats-divider {
+  display: none;
+}
+
+/* A hovered Seat's second label line: who sits there. It shares the label's size and
+   anchor, and reads quieter by weight, not by colour: in a dense room it crosses
+   neighbouring markers, so it keeps a near-text fill and a wider, rounded halo
+   (4-seat-hover-remembered; Bob's readability pass, 2026-12-08). */
+#spatial .seat-device-sub {
+  font-weight: 500;
+  fill: var(--muted-strong);
+  stroke-width: 4.5px;
+  stroke-linejoin: round;
+}
+#spatial .seat-label-plate {
+  fill: var(--canvas);
+  opacity: 1;
+  pointer-events: none;
+}
+#spatial .seat-device-sub.unassigned {
+  font-style: italic;
+}

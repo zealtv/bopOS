@@ -29,6 +29,7 @@ from python.paramgen import ParamGrammarError, parse_message
 # python.paramgen at module scope.
 import live_params
 from io_streams import IOStreams
+from observed_points import ObservedPoints
 
 
 LEGACY_DECLARATIONS = [
@@ -61,6 +62,10 @@ REQUEST_TIMEOUT_SECONDS = 5.0
 # Longer than the node's 3-second local bridge receipt deadline. This is
 # dashboard-only pending state; it does not add a wire reason or receipt.
 IO_REQUEST_TIMEOUT_SECONDS = 4.0
+# After an applied receipt for a push that moves a node's live Wi-Fi link onto
+# a new profile, the node waits up to 120 s for its helper to hand over, then
+# sends its outcome report. Past this, the dashboard says it hasn't come back.
+WIFI_HANDOVER_SECONDS = 150.0
 UNASSIGN_TIMEOUT_SECONDS = 5.0
 AUDITION_PARAM_REPLAY_SECONDS = (1.5, 4.0)
 GROUP_RETRY_SECONDS = (0.5, 1.0, 2.0)
@@ -104,6 +109,16 @@ class OSCProtocol(asyncio.DatagramProtocol):
             log.debug("invalid OSC datagram", exc_info=True)
 
 
+def provision_behind(device):
+    """The device's last report says its root-owned setup is behind (sec 6)."""
+    provision = (device.get("report") or {}).get("provision")
+    if not isinstance(provision, dict):
+        return False
+    installed, required = provision.get("installed"), provision.get("required")
+    return (type(installed) is int and type(required) is int
+            and installed < required)
+
+
 class OSCBridge:
     def __init__(self, state, broadcast, listen_port, send_port, target,
                  live_param_replay=None, stream_port=5551):
@@ -141,7 +156,7 @@ class OSCBridge:
         self._sync_generation_at = 0  # execution-mode/relay boundary, even without routes
         self._ping_task = None
         self._points_task = None
-        self.outside_points_until = 0
+        self.observed_points = ObservedPoints()
         self._points_started = time.monotonic()  # motion clock zero
         self._assign_replayed = {}  # uid -> monotonic time of last full replay
         self._live_param_replayed = {}  # uid -> last converged appearance replay
@@ -158,8 +173,18 @@ class OSCBridge:
         self._log_apply_timeouts = {}
         self._io_timeouts = {}
         self._wifi_apply_timeouts = {}
+        self._wifi_handover_timeouts = {}
         self._wifi_secret_sent = {}
+        # What a v1.0.0 node last reported as its Wi-Fi country. Kept here, never
+        # on the device record, so it cannot reach the UI or a stored file.
+        self._wifi_legacy_country = {}
         self.wifi_applied = lambda uid, ssids: None
+        # Called when a node replies to a patch fetch: a switch that was
+        # waiting on a silent fetch gets its verdict window back.
+        self.fetch_replied = lambda uid, slot, serial: None
+        # Called when a switch receipt reaches an attempt that had been left
+        # unanswered: the attempt gets a fresh reconcile window.
+        self.switch_acknowledged = lambda uid, attempt: None
         # Last generator the dashboard sent, deliberately runtime-only.  The
         # durable state serializer has an explicit allowlist and omits this.
         self.automation = {}
@@ -224,6 +249,9 @@ class OSCBridge:
         for timeout in self._wifi_apply_timeouts.values():
             timeout.cancel()
         self._wifi_apply_timeouts.clear()
+        for timeout in self._wifi_handover_timeouts.values():
+            timeout.cancel()
+        self._wifi_handover_timeouts.clear()
         self._wifi_secret_sent.clear()
         for waiter in self._unassign_waiters.values():
             if not waiter.done():
@@ -436,9 +464,13 @@ class OSCBridge:
             pass
         return True
 
-    def send(self, address, args=()):
-        """Send to the active execution target."""
-        self._send_to(address, args, self.destination, "execution")
+    def send(self, address, args=(), *, source="seats", sender=None, observe=True):
+        """Send to the active execution target and observe successful point sends.
+
+        `observe=False` resends what the fleet already holds (device catch-up)
+        without making Seats, or anyone, the driver."""
+        if self._send_to(address, args, self.destination, "execution") and observe:
+            self.observed_points.observe(address, args, source, sender, time.time())
 
     def send_physical(self, address, args=()):
         """Send to the physical installation regardless of execution mode."""
@@ -457,6 +489,11 @@ class OSCBridge:
         for uid in tuple(self._sync_routes):
             self._invalidate_sync(uid)
         self.destination = (str(host), self.destination[1])
+        # What was last sent belongs to the target that received it. A change
+        # of execution target forgets the points, the driver and `since`, as a
+        # dashboard restart does; marked dirty so browsers hear it next tick.
+        self.observed_points = ObservedPoints(clock=self.observed_points.clock)
+        self.observed_points.dirty = True
 
     @staticmethod
     def _datagram(address, args=()):
@@ -545,7 +582,21 @@ class OSCBridge:
                         seat_entry["sent_at"])
                     if prior is None:
                         prior = seat.get("params", {}).get(name)
-                    seat_entry["from"] = spec.start if spec.start is not None else prior
+                    # A fade that displaces a free LFO, or starts from a value
+                    # stored as unknown, has no origin the dashboard can state:
+                    # the devices each start from their own value. The entry
+                    # says so, and the card pulses until the fade completes.
+                    origin_unknown = spec.start is None and (
+                        live_params.is_unknown(seat, name)
+                        or live_params.value_unknown(
+                            prior_entry, {"kind": "float"},
+                            seat_entry["sent_at"]))
+                    if origin_unknown:
+                        seat_entry["from"] = None
+                        seat_entry["from_unknown"] = True
+                    else:
+                        seat_entry["from"] = (
+                            spec.start if spec.start is not None else prior)
                 self.automation.setdefault(
                     live_params.automation_key(seat), {})[name] = seat_entry
                 changed = True
@@ -553,6 +604,11 @@ class OSCBridge:
                 self._store_fade_destination(
                     seats, name, spec.segments[-1][0],
                     persist=persist, broadcast=broadcast)
+            else:
+                # A new generator owns the value now; the unknown marker
+                # stops describing it.
+                self._resolve_unknown(seats, name, live_params.UNKNOWN,
+                                      persist=persist)
         else:
             for seat in seats:
                 key = live_params.automation_key(seat)
@@ -593,6 +649,34 @@ class OSCBridge:
         seat_id = self.state.clean_seat_id(value)
         seat = self.state.seats.get(str(seat_id))
         return [seat] if seat is not None else []
+
+    def _resolve_unknown(self, seats, name, value, persist=True):
+        """End the unknown marker on targets that hold it.
+
+        Used when a new generator starts (value `UNKNOWN`): the key is dropped,
+        since the generator's own automation entry now drives what the card
+        shows. Scalar writes need no help: the websocket handlers, the group
+        write and the fade-destination store overwrite the marker themselves.
+        """
+        resolved = False
+        for seat in seats:
+            if not live_params.is_unknown(seat, name):
+                continue
+            resolved = True
+            mirrors = [seat] + ([] if seat.get("editor") else [
+                device for device in self.state.devices.values()
+                if device.get("uid") == seat.get("bound")
+                or (device.get("virtual")
+                    and str(device.get("seat_id")) == str(seat["id"]))])
+            for target in mirrors:
+                params = target.setdefault("params", {})
+                if value is live_params.UNKNOWN:
+                    params.pop(name, None)
+                else:
+                    params[name] = value
+        if resolved and persist:
+            self.state.save_debounced()
+        return resolved
 
     def _store_fade_destination(self, seats, identity, destination,
                                 persist=True, broadcast=True):
@@ -668,8 +752,12 @@ class OSCBridge:
     def _points_elapsed(self):
         return time.monotonic() - self._points_started
 
+    def seats_drives_points(self):
+        """S4: Seats sends authored points only while it is the driver."""
+        return self.observed_points.seats_drives()
+
     def send_points_frame(self):
-        if time.monotonic() < getattr(self, "outside_points_until", 0):
+        if not self.seats_drives_points():
             return
         # one atomic full-state frame (contract sec 4.1). /pt is selector-less,
         # so the catch-up "unicast" to a reappearing device is a re-broadcast
@@ -677,22 +765,55 @@ class OSCBridge:
         self.send("/pt", points.frame_args(self.state.data.get("points") or {},
                                            self._points_elapsed()))
 
+    def send_points_catchup(self):
+        """Catch up a reappearing device with the set the fleet was last sent.
+
+        Seats driving: the authored set. Otherwise the observed set, resent
+        without observing so the driver and its quiet clock stay as they were."""
+        if self.seats_drives_points():
+            if self.state.data.get("points"):
+                self.send_points_frame()
+            return
+        held = self.observed_points.points
+        if held:
+            args = [len(held)]
+            for key in sorted(held, key=int):
+                row = held[key]
+                args += [int(row["id"]), float(row["x"]), float(row["y"]),
+                         float(row["r"]), int(row["falloff"])]
+            self.send("/pt", args, observe=False)
+
+    def take_over_points(self):
+        """Seats takes the points back: one full frame of the authored set.
+
+        Refused (False) while an outside sender may still be sending."""
+        if self.seats_drives_points() or not self.observed_points.can_take_over():
+            return False
+        self.send("/pt", points.frame_args(self.state.data.get("points") or {},
+                                           self._points_elapsed()))
+        return True
+
     def upsert_point(self, point):
         # sparse authoring edit: one point on the wire, the rest hold
+        if not self.seats_drives_points():
+            return False
         if point.get("motion"):
             point["motion"]["started"] = self._points_elapsed()
         self.state.data.setdefault("points", {})[point["id"]] = point
         self.send("/pt", points.sparse_args(point, self._points_elapsed()))
+        return True
 
     def send_editor_point(self, point):
         # Editor scratch uses the same /pt seam without joining the durable or
         # installation-wide point model. The edit supervisor owns the relay.
-        self.send("/pt", points.sparse_args(point, 0.0))
+        self.send("/pt", points.sparse_args(point, 0.0), source="editor")
 
     def clear_editor_point(self, point_id):
-        self.send("/pt/clear", [int(point_id)])
+        self.send("/pt/clear", [int(point_id)], source="editor")
 
     def clear_point(self, point_id):
+        if not self.seats_drives_points():
+            return False
         if (self.state.data.get("points") or {}).pop(point_id, None) is not None:
             self.send("/pt/clear", [int(point_id)])
 
@@ -703,7 +824,7 @@ class OSCBridge:
         try:
             while True:
                 await asyncio.sleep(1.0 / points.RATE_HZ)
-                if time.monotonic() < getattr(self, "outside_points_until", 0):
+                if not self.seats_drives_points():
                     continue
                 current = self.state.data.get("points") or {}
                 elapsed = self._points_elapsed()
@@ -816,10 +937,57 @@ class OSCBridge:
         previous = self._wifi_apply_timeouts.pop(uid, None)
         if previous:
             previous.cancel()
+        self._end_wifi_handover(uid)
         self._wifi_secret_sent[uid] = {row["ssid"] for row in config["networks"] if row["psk"] is not None}
         self._wifi_apply_timeouts[uid] = asyncio.get_running_loop().call_later(
             REQUEST_TIMEOUT_SECONDS, self._expire_wifi_apply, uid)
         self.uid_command(uid, "wifi-config", [json.dumps(config, separators=(",", ":"))])
+
+    def _end_wifi_handover(self, uid):
+        timeout = self._wifi_handover_timeouts.pop(uid, None)
+        if timeout:
+            timeout.cancel()
+        device = self.state.devices.get(uid)
+        if device is not None:
+            device.pop("wifi_handover", None)
+
+    def _start_wifi_handover(self, device, before, receipt):
+        """An applied receipt goes out before the node's helper activates, so
+        it can't show the box stayed online. When the push adopts the profile
+        carrying the live link, hold the device as switching until it reports
+        again (contract 1.27's outcome report): no wire change."""
+        live = before["active"] if before["managed"] else None
+        if (live is None or live not in before["unmanaged"]
+                or not any(row["ssid"] == live and row["enabled"] for row in receipt["networks"])):
+            return
+        device["wifi_handover"] = {"ssid": live, "state": "pending"}
+        self._wifi_handover_timeouts[device["uid"]] = asyncio.get_running_loop().call_later(
+            WIFI_HANDOVER_SECONDS, self._expire_wifi_handover, device["uid"])
+
+    def _expire_wifi_handover(self, uid):
+        self._wifi_handover_timeouts.pop(uid, None)
+        device = self.state.devices.get(uid)
+        if device is not None and device.get("wifi_handover", {}).get("state") == "pending":
+            device["wifi_handover"]["state"] = "lost"
+            self.broadcast("device_update", device)
+            self.request(uid, "report")
+
+    def _settle_wifi_handover(self, device, report, solicited):
+        """A report after the handover: the adopted profile gone means it took.
+        Still there in the node's own outcome report (one nobody asked for), or
+        in any report once the wait is over, means the helper kept the old
+        profile. A report asked for mid-handover settles nothing."""
+        handover = device.get("wifi_handover")
+        wifi = wifi_config.redacted(report.get("wifi"))
+        if not handover or not wifi["managed"]:
+            return
+        if handover["ssid"] not in wifi["unmanaged"]:
+            self._end_wifi_handover(device["uid"])
+        elif not solicited or handover["state"] == "lost":
+            timeout = self._wifi_handover_timeouts.pop(device["uid"], None)
+            if timeout:
+                timeout.cancel()
+            handover["state"] = "failed"
 
     def _expire_wifi_apply(self, uid):
         self._wifi_apply_timeouts.pop(uid, None)
@@ -893,7 +1061,7 @@ class OSCBridge:
         for record in stranded:
             self._tombstone_fetch(slot, record)
         record = {"uid": uid, "uri": uri, "fingerprint": fingerprint,
-                  "phase": "sent"}
+                  "phase": "sent", "serial": self._next_fetch_serial()}
         records.append(record)
         return self._send_fetch_generation(slot, record)
 
@@ -912,8 +1080,11 @@ class OSCBridge:
             previous.cancel()
         record["phase"] = "sent"
         record["updated_at"] = time.monotonic()
+        answer_check = slot.startswith("patch:")
         record["timeout"] = asyncio.get_running_loop().call_later(
-            FETCH_TIMEOUT_SECONDS, self._expire_fetch, slot, record)
+            min(FETCH_STALL_SECONDS, FETCH_TIMEOUT_SECONDS) if answer_check else FETCH_TIMEOUT_SECONDS,
+            self._fetch_answer_deadline if answer_check else self._expire_fetch,
+            slot, record)
         device.setdefault("fetch", {})[slot] = "sent"
         self.send_physical(
             f"/{int(device['id'])}/os/fetch", [record["uri"], slot])
@@ -1262,6 +1433,7 @@ class OSCBridge:
         "/os/groups": "_handle_groups",
         "/os/enabled": "_handle_enabled",
         "/os/hostname": "_handle_hostname",
+        "/os/io": "_handle_io",
         "/os/io-scan": "_handle_io_scan",
         "/os/io-write": "_handle_io_write",
         "/os/io-error": "_handle_io_error",
@@ -1280,7 +1452,37 @@ class OSCBridge:
         "/sync/pong": "handle_pong",
     }
 
+    def legacy_wifi_country(self, uid):
+        """The country a v1.0.0 node last reported, or None (a current node sends none)."""
+        return self._wifi_legacy_country.get(uid)
+
+    def _note_wifi_country(self, address, args, ip):
+        # Read before _safe_wifi_args redacts it: a v1.0.0 node requires the
+        # country in every request and re-sets its domain when it differs, so the
+        # dashboard echoes the one the node itself reported (contract sec 6).
+        try:
+            if address == "/os/wifi-config" and len(args) >= 4:
+                uid, wifi = str(args[0]), json.loads(args[3])
+            elif address == "/os/report" and args:
+                report = json.loads(args[0])
+                if not isinstance(report, dict) or "wifi" not in report:
+                    return
+                wifi, uid = report["wifi"], report.get("uid")
+                if uid not in self.state.devices:
+                    matches = [d["uid"] for d in self.state.devices.values() if d.get("ip") == ip]
+                    uid = matches[0] if len(matches) == 1 else None
+            else:
+                return
+        except (ValueError, TypeError):
+            return
+        country = wifi_config.legacy_country(wifi)
+        if country is None:
+            self._wifi_legacy_country.pop(uid, None)
+        elif uid in self.state.devices:
+            self._wifi_legacy_country[uid] = country
+
     def handle(self, address, args, ip):
+        self._note_wifi_country(address, args, ip)
         args = self._safe_wifi_args(address, args)
         # This tap never gates ordinary OSC handling or administration replies.
         try:
@@ -1395,9 +1597,41 @@ class OSCBridge:
                 and (first_seen or not old["online"])):
             self.set_device_enabled(
                 uid, self.state.device_enabled_for(uid))
+        if (execution_owned and (first_seen or not old["online"])
+                and self.state.data.get("muted", False)):
+            # MUTE ALL acts below the engine (amixer) and a node boots with
+            # it off, so a node joining under MUTE ALL would play until the
+            # next mute change. The heartbeat is the earliest the dashboard
+            # hears of a node (there is no hello family, contract sec 4), and
+            # no Seat is needed: `/all/os/mute` is idempotent full state.
+            # Only the muted value goes out: `muted` isn't durable and starts
+            # False, so after a dashboard restart a join-time `0` would
+            # unmute a fleet the operator had muted. A node still muted
+            # after the dashboard cleared it fails toward silence instead.
+            # Once per appearance, never per heartbeat.
+            self.send_mute_all()
+        if execution_owned and (first_seen or not old["online"]):
+            # Master is idempotent full state (contract sec 4.1), durable here,
+            # and kept by the node for its engine's next start. An unbound node
+            # gets no params catch-up, so without this it would play at its own
+            # level, or the one it last stored, until the next master change.
+            # Once per appearance, never per heartbeat.
+            self.send_master()
         self._publish_heartbeat(device, old, alias_created)
         if first_seen or not old["online"]:
             self._request_heartbeat_state(device, configured, first_seen)
+        if (not first_seen and old["engine_alive"] == 0
+                and device.get("engine_alive") == 1 and provision_behind(device)):
+            # `bopos update` restarts the node with the same git rev, so the
+            # version check below can't see it. A box flagged as behind asks
+            # again when its engine comes back, and the flag clears.
+            self.request(uid, "report")
+        if not first_seen and old["version"] != device["version"]:
+            # A node updated by hand restarts and reports nothing unasked, so
+            # its release and Wi-Fi state would stay as last read. A first
+            # heartbeat already asked above; a changed version asks once,
+            # because the old value is replaced by this very heartbeat.
+            self.request(uid, "report")
 
     def _prepare_heartbeat_device(self, device, supervisor_mode, audition_uid):
         uid = device["uid"]
@@ -1517,7 +1751,9 @@ class OSCBridge:
         # Asset inventory is useful for assigned and unassigned
         # devices alike. A missing reply deliberately leaves None.
         self.request_assets(uid)
-        if first_seen:
+        if first_seen or device.get("wifi_handover"):
+            # A box back after a Wi-Fi handover (say, power-cycled) sends no
+            # outcome report of its own: ask, so the switch can settle.
             self.request(uid, "report")
         if device.get("editor"):
             # The one edit instance is the mini-map's sole element.
@@ -1586,6 +1822,19 @@ class OSCBridge:
         if not isinstance(device.get('report'), dict):
             device['report'] = {}
         return device
+
+    def _handle_io(self, args, ip):
+        # Unsolicited: the node's io registry changed (contract 1.27). It is
+        # not a scan receipt, so the scan's own pending state is left alone.
+        device = self._io_reply_device(args)
+        if device is None or len(args) != 2:
+            return
+        try:
+            observed = io_protocol.validate_io(json.loads(args[1]))
+        except (ValueError, TypeError):
+            return
+        device['report']['io'] = observed
+        self.broadcast('report', device)
 
     def _handle_io_scan(self, args, ip):
         device = self._io_reply_device(args)
@@ -1728,6 +1977,10 @@ class OSCBridge:
             self.wifi_applied(uid, sent)
         if not isinstance(device.get("report"), dict):
             device["report"] = {}
+        before = wifi_config.redacted(device["report"].get("wifi"))
+        self._end_wifi_handover(uid)
+        if status == "ok":
+            self._start_wifi_handover(device, before, observed)
         device["report"]["wifi"] = observed
         device["wifi_apply"] = {"status": status, "phase": phase}
         self.broadcast("report", device)
@@ -1766,7 +2019,7 @@ class OSCBridge:
         if args:
             try:
                 manifest = json.loads(args[0])
-                declarations = manifest.get("params", [])
+                declarations = patch_manifest.params_of(manifest)
             except (ValueError, TypeError, AttributeError):
                 log.warning("bad params declaration from %s", ip)
                 return
@@ -1815,20 +2068,30 @@ class OSCBridge:
         # record, so a (re)declaring device gets them back (this is how a
         # device offline during a live parameter update converges on reconnect);
         # master rides along per the contract sec 4.1 catch-up rule
+        # A parameter stored as unknown (a stopped free LFO) is replayed as
+        # nothing: no device held a value the dashboard could send, so the
+        # device keeps its engine default (Bob, 2026-11-16).
         if editor and execution_owned:
             for _declaration, identity in qualified:
-                if identity in device["params"]:
+                if (identity in device["params"]
+                        and device["params"][identity] is not live_params.UNKNOWN):
                     self.set_param(int(device.get("id", 0)), identity,
                                    device["params"][identity])
             self.send_master(int(device.get("id", 0)))
         elif seat is not None and execution_owned:
             for _declaration, identity in qualified:
-                if identity in device["params"]:
+                if (identity in device["params"]
+                        and device["params"][identity] is not live_params.UNKNOWN):
                     self.set_param(int(seat["id"]), identity,
                                    device["params"][identity])
             self.send_master(int(seat["id"]))
-            if self.state.data.get("points"):
-                self.send_points_frame()
+            self.send_points_catchup()
+        elif execution_owned:
+            # An unbound node has no Seat selector to unicast to. Master is
+            # idempotent full state (contract sec 4.1), so the existing
+            # `/all/os/master` broadcast catches it up; without this its
+            # engine plays at its own default until the next master change.
+            self.send_master()
         self.broadcast("params_declaration", device)
 
     def _handle_report(self, args, ip):
@@ -1845,8 +2108,10 @@ class OSCBridge:
                 report['io'] = io_protocol.validate_io(report['io'])
             except (ValueError, TypeError):
                 return
+        requested = set(self.pending["report"])
         device = self._device_for_reply("report", ip, report)
         if device:
+            self._settle_wifi_handover(device, report, device["uid"] in requested)
             device["report"] = report
             self.converge_performance(device)
             if isinstance(report.get("hostname"), str):
@@ -1900,6 +2165,7 @@ class OSCBridge:
                 entry["fingerprint"] = fingerprint
             cleaned.append(entry)
         device["patches"] = cleaned
+        device["patches_at"] = time.monotonic()
         reconcile_patch_switch_observation(device)
         self.broadcast("patches", device)
 
@@ -1969,6 +2235,7 @@ class OSCBridge:
             device = self.state.devices.get(record["uid"])
             if device:
                 device.setdefault("fetch", {})[slot] = phase
+                self.fetch_replied(record["uid"], slot, record["serial"])
                 self.broadcast("device_update", device)
 
     def _handle_fetched(self, args, ip):
@@ -1997,10 +2264,19 @@ class OSCBridge:
                               and candidate["phase"] != "expired"), None)
             if successor is not None:
                 self._send_fetch_generation(slot, successor)
+                return
+            device = self.state.devices.get(record["uid"])
+            if device and (device.get("fetch") or {}).get(slot) == "unanswered":
+                # A reply did arrive, so the silence is over. It can't be
+                # attributed to these bytes, so it isn't certified.
+                device["fetch"][slot] = "timeout"
+                self.fetch_replied(record["uid"], slot, record["serial"])
+                self.broadcast("device_update", device)
             return
         device = self.state.devices.get(record["uid"])
         if device:
             device.setdefault("fetch", {})[slot] = "ok" if status == "ok" else "err"
+            self.fetch_replied(record["uid"], slot, record["serial"])
             if status == "ok":
                 device.setdefault("distribution", {})[slot] = record["fingerprint"]
                 self.state.save_debounced()
@@ -2028,9 +2304,20 @@ class OSCBridge:
             receipt["phase"] = str(args[4]) if len(args) >= 5 else "unknown"
         device["rev"] = receipt
         attempt = device.get("patch_switch")
-        if isinstance(attempt, dict) and receipt.get("status", "ok") == "ok":
+        if (isinstance(attempt, dict) and receipt.get("status", "ok") == "ok"
+                and attempt.get("status") != "waiting"):
+            # A verdict already given (or held) has no monitor left running, so
+            # a receipt that arrives after it starts a fresh window.
+            revived = attempt.get("status") in ("unanswered", "failed", "timeout")
             attempt["status"] = "reconciling"
-            attempt["receipt_at"] = time.time()
+            attempt["receipt_at"] = time.monotonic()
+            if revived:
+                attempt.pop("reason", None)
+                self.switch_acknowledged(device["uid"], attempt)
+        elif (isinstance(attempt, dict) and receipt.get("status") == "err"
+                and attempt.get("status") == "unanswered"):
+            # The node did answer the switch, and refused it.
+            attempt.update(status="failed", receipt_phase=receipt["phase"])
         self.broadcast("rev", device)
         if receipt.get("status") == "err":
             return
@@ -2057,13 +2344,48 @@ class OSCBridge:
         return next((record for record in candidates
                      if record["phase"] in ("fetching", "queued", "sent")), candidates[0])
 
+    def _fetch_answer_deadline(self, slot, record):
+        """Expose silence without retiring attribution or shortening a transfer."""
+        if record not in self.fetch_pending.get(slot, ()) or record["phase"] == "expired":
+            return
+        record["timeout"] = asyncio.get_running_loop().call_later(
+            max(0, FETCH_TIMEOUT_SECONDS - FETCH_STALL_SECONDS),
+            self._expire_fetch, slot, record)
+        if record["phase"] == "sent":
+            device = self.state.devices.get(record["uid"])
+            if device:
+                device.setdefault("fetch", {})[slot] = "unanswered"
+                self.broadcast("device_update", device)
+
     def _expire_fetch(self, slot, record):
         pending = self.fetch_pending.get(slot)
         if not pending or record not in pending:
             return
-        self._tombstone_fetch(slot, record)
+        # A patch request that never drew any reply stays "unanswered" after
+        # expiry: this is explicit evidence of silence, which "timeout" is not
+        # (it also covers acknowledged transfers that stalled).
+        self._tombstone_fetch(slot, record, self._retired_phase(slot, record))
 
-    def _tombstone_fetch(self, slot, record):
+    @staticmethod
+    def _retired_phase(slot, record):
+        """The fetch phase a retired generation leaves behind."""
+        silent = slot.startswith("patch:") and record["phase"] == "sent"
+        return "unanswered" if silent else "timeout"
+
+    def _next_fetch_serial(self):
+        """A number naming one generation, so a reply can be traced to it."""
+        self._fetch_serial = getattr(self, "_fetch_serial", 0) + 1
+        return self._fetch_serial
+
+    def silent_fetch(self, uid, slot):
+        """The device's current generation for `slot` if it has had no reply."""
+        phase = ((self.state.devices.get(uid) or {}).get("fetch") or {}).get(slot)
+        if phase not in ("sent", "unanswered"):
+            return None
+        return next((record for record in reversed(self.fetch_pending.get(slot, ()))
+                     if record["uid"] == uid), None)
+
+    def _tombstone_fetch(self, slot, record, phase="timeout"):
         """Retire a generation from liveness, keeping it as an attribution barrier.
 
         Keep the record ahead of any retry: v1.3 has no request id, so dropping
@@ -2075,7 +2397,7 @@ class OSCBridge:
         record["phase"] = "expired"
         device = self.state.devices.get(record["uid"])
         if device:
-            device.setdefault("fetch", {})[slot] = "timeout"
+            device.setdefault("fetch", {})[slot] = phase
             self.broadcast("device_update", device)
 
     def _fetch_live(self, record):
@@ -2104,7 +2426,7 @@ class OSCBridge:
         for slot, records in list(self.fetch_pending.items()):
             for record in list(records):
                 if record["uid"] == uid:
-                    self._tombstone_fetch(slot, record)
+                    self._tombstone_fetch(slot, record, self._retired_phase(slot, record))
 
     @staticmethod
     def _sync_estimate(window):

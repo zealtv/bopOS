@@ -20,6 +20,7 @@ from project_fixture import data_root
 
 SHOTS = os.environ.get("BOPOS_SHOTS")
 DORA, ABEL = "02:53:49:4d:00:13", "02:53:49:4d:00:12"
+CLEO = "02:53:49:4d:00:77"   # remembered in the registry, never heard this session
 
 
 def write_names_fixture(root):
@@ -34,7 +35,11 @@ def write_names_fixture(root):
               "positions": [[6.0, 5.0]], "params": {}},
         "2": {"id": 2, "name": "Seat 2", "bound": None,
               "positions": [[8.0, 2.0]], "params": {}},
+        "3": {"id": 3, "name": "Seat 3", "bound": CLEO,
+              "positions": [[2.0, 7.0]], "params": {}},
     }
+    data["device_registry"][CLEO] = {"alias": "Cleo Moss", "source": "custom", "generator": 2,
+                                     "device_enabled": True}
     Path(state).write_text(json.dumps(data), encoding="utf-8")
     return patches, assets, state, manifest
 
@@ -47,6 +52,20 @@ def labels(page):
 def list_names(page):
     return page.evaluate("""() => [...document.querySelectorAll('#assigned .seat-device-name')]
         .map(name => name.textContent)""")
+
+
+def hover_lines(page, sid):
+    """Hover a Seat's marker; its label's two lines, read without waiting out any delay."""
+    page.locator(f'#spatial g[data-seat-id="{sid}"] .element-dot').first.hover(force=True)
+    page.wait_for_function(f"Spatial.hoveredSeat === {int(sid)}", timeout=1000)
+    lines = page.evaluate(f"""() => {{
+        const label = document.querySelector('#spatial g[data-seat-id="{sid}"] .seat-device-label');
+        const sub = label?.querySelector('.seat-device-sub');
+        return [label ? label.firstChild.textContent : null, sub ? sub.textContent : null,
+                document.querySelector('#tip-bubble')?.hidden === false];
+    }}""")
+    page.mouse.move(0, 0)
+    return lines
 
 
 def main():
@@ -91,18 +110,40 @@ def main():
                     check("the toggle defaults to off with no labels",
                           not toggle.is_checked() and labels(page) == [] and list_names(page) == [],
                           repr((toggle.is_checked(), labels(page), list_names(page))))
-                    title = page.locator('#spatial g[data-seat-id="1"] > title').text_content()
-                    check("the Seat tooltip names its device even with labels off",
-                          "Abel Fern" in title, repr(title))
+                    hovered = {sid: hover_lines(page, sid) for sid in "0123"}
+                    check("a hovered Seat's label says who sits there on its second line, at once, with no bubble",
+                          hovered == {"0": ["Seat 0", "Dora Vale", False], "1": ["Seat 1", "Abel Fern", False],
+                                      "2": ["Seat 2", "unassigned", False],
+                                      "3": ["Seat 3", "Cleo Moss · offline", False]}, repr(hovered))
+                    page.locator('#spatial g[data-seat-id="3"] .element-dot').first.hover(force=True)
+                    page.wait_for_function("document.querySelector('#spatial .seat-label-plate') !== null", timeout=1000)
+                    plated = page.evaluate("""() => {
+                        const plate = document.querySelector('#spatial g[data-seat-id="3"] .seat-label-plate');
+                        const text = document.querySelector('#spatial g[data-seat-id="3"] .seat-device-label');
+                        if (!plate || !text) return null;
+                        const p = plate.getBoundingClientRect(), t = text.getBoundingClientRect();
+                        return p.left <= t.left && p.right >= t.right && p.top <= t.top && p.bottom >= t.bottom
+                            && getComputedStyle(plate).fill === getComputedStyle(document.querySelector('#spatial .room')).fill;
+                    }""")
+                    page.mouse.move(0, 0)
+                    check("a hovered Seat's two lines sit on a floor-coloured plate that covers them", plated is True, repr(plated))
+                    check("no Seat marker carries a tooltip",
+                          page.evaluate("document.querySelectorAll('#spatial g[data-seat-id][data-tip]').length") == 0)
+                    aria = page.locator('#spatial g[data-seat-id="3"]').get_attribute("aria-label") or ""
+                    check("a remembered device's Seat names it, offline, to screen readers",
+                          aria.startswith("Seat 3, Cleo Moss, offline;"), aria)
 
                     toggle.check()
+                    on = {sid: hover_lines(page, sid)[:2] for sid in "13"}
+                    check("with Device names on, the second line adds only what the label lacks",
+                          on == {"1": ["Abel Fern", None], "3": ["Cleo Moss", "offline"]}, repr(on))
                     check("labels name each bound Seat's device once, unbound Seats get none",
-                          sorted(labels(page)) == [["0", "Dora Vale"], ["1", "Abel Fern"]], repr(labels(page)))
+                          sorted(labels(page)) == [["0", "Dora Vale"], ["1", "Abel Fern"], ["3", "Cleo Moss"]], repr(labels(page)))
                     check("the Seat list rows name their devices",
                           list_names(page) == ["Dora Vale", "Abel Fern"], repr(list_names(page)))
                     page.wait_for_timeout(2500)  # several heartbeat re-renders
                     check("labels survive heartbeat re-renders",
-                          sorted(labels(page)) == [["0", "Dora Vale"], ["1", "Abel Fern"]], repr(labels(page)))
+                          sorted(labels(page)) == [["0", "Dora Vale"], ["1", "Abel Fern"], ["3", "Cleo Moss"]], repr(labels(page)))
                     pointer = page.evaluate(
                         "getComputedStyle(document.querySelector('#spatial .seat-device-label')).pointerEvents")
                     check("labels never take the pointer", pointer == "none", pointer)
@@ -130,7 +171,7 @@ def main():
                     page.wait_for_selector("#spatial .seat-device-label")
                     check("the toggle survives a reload",
                           page.locator("#seat-device-names").is_checked()
-                          and sorted(labels(page)) == [["0", "Dora Vale"], ["1", "Abel Fern"]],
+                          and sorted(labels(page)) == [["0", "Dora Vale"], ["1", "Abel Fern"], ["3", "Cleo Moss"]],
                           repr(labels(page)))
 
                     page.set_viewport_size({"width": 390, "height": 844})
@@ -139,6 +180,9 @@ def main():
                           page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
                     if SHOTS:
                         page.locator("#spatial-section").screenshot(path=os.path.join(SHOTS, "names-390.png"))
+                    # Hover has its own label even while Device names is off.
+                    # Measure the toggle alone, away from the map and roster.
+                    page.mouse.move(0, 0)
                     page.locator("#seat-device-names").uncheck()
                     check("turning it off clears the labels", labels(page) == [] and list_names(page) == [])
                     check("the Seats tab emitted no page errors", not errors, repr(errors))

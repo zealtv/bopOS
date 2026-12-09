@@ -36,12 +36,8 @@ def check(label, condition, detail=""):
 
 
 def click_mute_all(page):
-    """MUTE ALL lives in the Monitor dock's Globals panel, which is hidden
-    while the dock is collapsed. Open it, click, and collapse again so the
-    fixed dock does not cover the rest of the journey's targets."""
-    page.click('[data-monitor-tab="globals"]')
+    """MUTE ALL lives in the app header, on every tab."""
     page.locator("#mute-all").click()
-    page.click("[data-monitor-collapse]")
 
 
 def free_port(kind, host="127.0.0.1"):
@@ -353,6 +349,10 @@ def main():
                 page_errors = []
                 page.on("pageerror", lambda error: page_errors.append(str(error)))
                 page.on("dialog", lambda dialog: dialog.accept())
+                # These journeys inspect content using saved open-fold preferences.
+                page.add_init_script("""for (const name of ['identity', 'audio']) {
+                    localStorage.setItem('bopos-fold:device.' + name, '1');
+                }""")
                 page.goto(base_url)
                 page.wait_for_function(
                     "uid => installation.devices?.[uid]?.online === true",

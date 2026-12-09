@@ -1,0 +1,196 @@
+/* Shared design primitives: spacing, type scale, button ranks and in-card
+   structure. Loaded after style.css; the palette itself lives in style.css.
+
+   The rules of use:
+   - Two surfaces only: the ground (--bg) and the card (--panel). Structure
+     inside a card comes from spacing, a hairline or an indent, never from
+     another bordered box.
+   - Three heading levels, one style each: .title-tab, .title-card (h2),
+     .label-section (h3, h4).
+   - Four button ranks: .btn-primary (one per card at most), the plain button
+     (default), .btn-quiet (row-level actions), .btn-danger (set apart).
+   - Amber means warning, cyan means modulation, the purple accent means
+     selection or the primary action. */
+
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --hairline: var(--group-line);
+  --focus-ring: var(--accent);
+
+  --primary: var(--accent);
+  --primary-hover: var(--accent-bright);
+  --on-primary: #111018;
+
+  --danger-text: var(--status-danger-text);
+  --danger-line: var(--status-danger-border);
+  --danger-bg: var(--status-danger-bg);
+
+  --title-tab-size: 20px;
+  --title-card-size: 15px;
+  --label-section-size: 11px;
+}
+@media (prefers-color-scheme: light) {
+  :root { --on-primary: #ffffff; }
+}
+:root[data-theme="dark"] { --on-primary: #111018; }
+:root[data-theme="light"] { --on-primary: #ffffff; }
+
+/* Amber as text ink. Raw --amber (#f2b84b) is a fill and border colour: on a
+   light card it reads 1.7:1. Warning TEXT and glyphs take this token, which
+   is the same amber on dark and the existing warn text ink on light (4.5:1
+   needs a dark amber there). Fills and borders keep --amber. */
+:root { --amber-text: var(--amber); }
+@media (prefers-color-scheme: light) {
+  :root { --amber-text: var(--status-warn-text); }
+}
+:root[data-theme="dark"] { --amber-text: var(--amber); }
+:root[data-theme="light"] { --amber-text: var(--status-warn-text); }
+
+/* ---- Type scale ---------------------------------------------------------- */
+
+/* Tab title: the one name at the top of a tab or its main pane. */
+.title-tab {
+  margin: 0;
+  font-size: var(--title-tab-size);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  text-transform: none;
+}
+
+/* Card title: what a card holds. */
+h2,
+.title-card {
+  margin: 0 0 var(--space-2);
+  font-size: var(--title-card-size);
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: 0;
+  color: var(--text);
+  text-transform: none;
+}
+
+/* In-card label: names a group of rows inside a card. */
+h3,
+h4,
+.label-section {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--label-section-size);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+  text-transform: uppercase;
+}
+
+/* ---- Button ranks -------------------------------------------------------- */
+
+/* style.css rings buttons, inputs and summaries; this covers the rest. */
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.btn-primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 650;
+}
+.btn-primary:hover:not(:disabled) {
+  border-color: var(--primary-hover);
+  background: var(--primary-hover);
+}
+
+.btn-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--dim);
+}
+.btn-quiet:hover:not(:disabled),
+.btn-quiet:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.btn-danger {
+  border-color: var(--danger-line);
+  background: transparent;
+  color: var(--danger-text);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger-bg);
+}
+/* A danger action never sits flush against a safe one. */
+:not(.btn-danger) + .btn-danger {
+  margin-inline-start: var(--space-4);
+}
+
+/* A row of actions: primary first, danger last and apart. */
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* ---- In-card structure --------------------------------------------------- */
+
+/* A block inside a card, parted from the one above by a hairline. */
+.card-section {
+  margin: 0;
+  padding: var(--space-3) 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.card-section + .card-section {
+  border-top: 1px solid var(--hairline);
+}
+.card-section > :first-child { margin-top: 0; }
+.card-section > :last-child { margin-bottom: 0; }
+
+/* Children of the thing above: an indent and a rule down the left. */
+.card-indent {
+  margin-left: var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--hairline);
+}
+
+/* Rows parted by hairlines, with no box around each. */
+.card-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.card-rows > * {
+  padding: var(--space-2) 0;
+}
+.card-rows > * + * {
+  border-top: 1px solid var(--hairline);
+}
+
+/* A label with its value, the Settings pattern. */
+.card-fact {
+  display: grid;
+  grid-template-columns: minmax(96px, 160px) 1fr;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+}
+.card-fact > dt,
+.card-fact > .card-fact-label {
+  color: var(--dim);
+}
+.card-fact-note {
+  grid-column: 2;
+  color: var(--dim);
+  font-size: 12px;
+}

@@ -88,7 +88,6 @@ def main():
                     assert page.locator("#performance-warning").is_hidden()
                     assert page.locator("#wifi-add").is_disabled()
                     assert page.locator("#wifi-send").is_disabled()
-                    assert page.locator("#wifi-country").is_disabled()
                     for form in ("[data-monitor-send-form]","[data-monitor-report-form]"):
                         assert page.locator(form+" input").first.is_disabled()
                         assert page.locator(form+" button").first.is_disabled()

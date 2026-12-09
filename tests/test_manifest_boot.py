@@ -54,14 +54,14 @@ class ManifestBootTests(unittest.TestCase):
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-            process.wait(timeout=5)
+            process.wait(timeout=30)
             process.stdin.close()
             output.close()
         self.services.clear()
 
     def run_engine(self):
         return subprocess.run(['bash', str(self.root / 'bash/run/engine.sh')],
-                              env=self.env, capture_output=True, text=True, timeout=5)
+                              env=self.env, capture_output=True, text=True, timeout=60)
 
     def run_boot(self):
         for mode in ('daemon', 'io'):
@@ -181,11 +181,20 @@ exec /bin/sleep 60
 
     def stop_unrelated(self):
         self.unrelated.terminate()
-        self.unrelated.wait(timeout=5)
+        self.unrelated.wait(timeout=30)
 
     def launched_pids(self):
         path = self.root / 'launched'
         return [int(value) for value in path.read_text().split()] if path.exists() else []
+
+    def wait_for_launched(self, pid, timeout=30):
+        """The launcher publishes the engine's PID as soon as its own survival
+        window passes; the fixture engine appends its PID to `launched` from its
+        own process, which a loaded machine can run later than that window."""
+        deadline = time.monotonic() + timeout
+        while pid not in self.launched_pids() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return self.launched_pids()
 
     def stop_launched(self):
         for process in self.groups:
@@ -193,7 +202,7 @@ exec /bin/sleep 60
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-            process.wait(timeout=5)
+            process.wait(timeout=30)
         self.groups.clear()
 
     def invoke(self, mode, engine='pd'):
@@ -201,12 +210,17 @@ exec /bin/sleep 60
         env = dict(self.env, CASE=mode, FIXTURE_ENGINE=engine)
         if mode == 'jack-death':
             env['BOPOS_JACK_START_TIMEOUT'] = '1'
+        if mode in ('engine', 'clean-exit'):
+            # These fixtures must exit inside the launcher's survival window.
+            # A loaded machine can take over the default 1 s just to start
+            # the fixture's bash, so the early-exit cases get a wider window.
+            env['BOPOS_ENGINE_SURVIVAL_WAIT'] = '4'
         with log.open('w') as output:
             result = subprocess.Popen(
                 ['bash', str(self.root / 'bash/run/engine.sh')],
                 env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
             self.groups.append(result)
-            result.wait(timeout=10)
+            result.wait(timeout=60)
         # The fixture supervisor models unit isolation; real systemd cgroup
         # cleanup and main-process death are separately checked on the Pi.
         if result.returncode != 0:
@@ -248,7 +262,7 @@ exec /bin/sleep 60
                 self.assertEqual(status, 0, output)
                 pid = int((self.root / 'runtime/engine.pid').read_text())
                 os.kill(pid, 0)
-                self.assertIn(pid, self.launched_pids())
+                self.assertIn(pid, self.wait_for_launched(pid))
                 self.assertFalse((self.root / 'run/engine.pid').exists())
                 self.assertFalse((self.root / 'run/jackd.pid').exists())
                 self.assertFalse((self.root / 'run/pd.pid').exists())

@@ -299,7 +299,7 @@ def main():
                         for _ in range(12):
                             page.locator('.monitor-resize').press('ArrowUp')
                         for theme in ('light', 'dark'):
-                            page.select_option('#theme-select', theme)
+                            page.locator('#theme-select').evaluate("(el, theme) => { el.value=theme; el.dispatchEvent(new Event('change')); }", theme)
                             page.wait_for_timeout(150)
                             if width == 420:
                                 page.locator('#editor-input-control').scroll_into_view_if_needed()

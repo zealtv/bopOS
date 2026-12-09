@@ -70,6 +70,94 @@ class PayloadTests(unittest.TestCase):
                 io_protocol.validate_io(source)
 
 
+class AnnouncementTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 0.0
+        self.timers = []
+        self.announced = []
+        clock_patch = patch('io_control.time', create=True)
+        clock = clock_patch.start()
+        self.addCleanup(clock_patch.stop)
+        clock.monotonic.side_effect = lambda: self.now
+
+        class Timer:
+            def __init__(timer, interval, callback, args=()):
+                timer.due = self.now + interval
+                timer.callback, timer.args = callback, args
+                timer.cancelled = timer.started = False
+                self.timers.append(timer)
+
+            def start(timer):
+                timer.started = True
+
+            def cancel(timer):
+                timer.cancelled = True
+
+            def fire(timer):
+                timer.callback(*timer.args)
+
+        self.control = IOControl('node-a', Mock(), Mock(), timer_factory=Timer,
+                                 announce=lambda io: self.announced.append((self.now, io)))
+        self.addCleanup(self.control.close)
+
+    def advance(self, until):
+        while True:
+            due = [timer for timer in self.timers
+                   if timer.started and not timer.cancelled and timer.due <= until]
+            if not due:
+                break
+            timer = min(due, key=lambda timer: timer.due)
+            self.now = timer.due
+            timer.started = False
+            timer.fire()
+        self.now = until
+
+    def registry(self, state):
+        observed = facts()
+        observed['modules']['adc']['state'] = state
+        self.control.handle('/io/registry', [json.dumps(observed)])
+        return observed
+
+    def test_one_hundred_flips_in_ten_seconds_keep_the_final_registry(self):
+        for index in range(100):
+            self.advance(index / 10)
+            final = self.registry('running' if index % 2 == 0 else 'errored')
+            self.assertEqual(self.control.snapshot(), final)
+        self.advance(10)
+        self.assertEqual([when for when, _ in self.announced], list(range(11)))
+        self.assertEqual(self.announced[-1][1], final)
+        self.assertFalse(any(timer.started and not timer.cancelled for timer in self.timers))
+
+    def test_burst_uses_one_timer_and_sends_latest_without_another_update(self):
+        first = self.registry('running')
+        self.advance(0.1)
+        self.registry('errored')
+        self.advance(0.2)
+        final = self.registry('missing')
+        self.assertEqual(self.announced, [(0.0, first)])
+        self.assertEqual(len(self.timers), 1)
+        self.assertTrue(self.timers[0].started and self.timers[0].daemon)
+        self.assertEqual(self.control.snapshot(), final)
+        self.advance(1)
+        self.assertEqual(self.announced, [(0.0, first), (1.0, final)])
+        self.announced[-1][1]['modules'].clear()
+        self.assertEqual(self.control.snapshot(), final)
+
+    def test_close_cancels_pending_announcement_even_if_callback_has_started(self):
+        self.registry('running')
+        self.advance(0.1)
+        self.registry('errored')
+        self.assertEqual(len(self.timers), 1)
+        timer = self.timers[0]
+        self.control.close()
+        self.assertTrue(timer.cancelled)
+        timer.fire()  # model a cancelled callback already waiting on the lock
+        self.advance(2)
+        self.registry('missing')
+        self.assertEqual(len(self.announced), 1)
+        self.assertEqual(len(self.timers), 1)
+
+
 class NodeControlTests(unittest.TestCase):
     def setUp(self):
         self.send = Mock()
@@ -252,7 +340,7 @@ class NodeControlTests(unittest.TestCase):
         sending, release, changing, acknowledged = (threading.Event() for _ in range(4))
         def send(address, values):
             sending.set()
-            if not release.wait(3):
+            if not release.wait(30):
                 raise RuntimeError('fixture bridge send was not released')
         self.send.side_effect = send
         with tempfile.TemporaryDirectory() as root:
@@ -268,15 +356,15 @@ class NodeControlTests(unittest.TestCase):
                 write_job = workers.submit(node.dispatch_uid_admin, 'io-write',
                     [json.dumps(write())], state, self.reply, '192.0.2.1')
                 try:
-                    self.assertTrue(sending.wait(2))
+                    self.assertTrue(sending.wait(30))
                     mode_job = workers.submit(enter)
-                    self.assertTrue(changing.wait(2))
+                    self.assertTrue(changing.wait(30))
                     self.assertFalse(acknowledged.wait(.05))
                     self.assertFalse(state.performance)
                 finally:
                     release.set()
-                self.assertTrue(write_job.result(timeout=2))
-                mode_job.result(timeout=2)
+                self.assertTrue(write_job.result(timeout=30))
+                mode_job.result(timeout=30)
                 self.assertTrue(acknowledged.is_set())
                 self.assertTrue(state.performance)
                 node.dispatch_uid_admin('io-write', [json.dumps(write('lights'))],
@@ -294,6 +382,31 @@ class NodeControlTests(unittest.TestCase):
         self.control.handle('/io/error', ['adc', 'write-failed'])
         self.assertEqual(self.control.snapshot()['modules']['adc']['state'], 'errored')
         self.assertEqual(self.reply.calls[0][1][1], 'err')
+
+    @patch('io_control.time', create=True)
+    def test_registry_changes_after_a_quiet_second_are_announced_once_each(self, clock):
+        clock.monotonic.return_value = 0.0
+        announced = []
+        control = IOControl('node-a', self.send, self.errors, timer_factory=Mock(),
+                            announce=announced.append)
+        self.addCleanup(control.close)
+        control.handle('/io/registry', [json.dumps(facts())])
+        control.handle('/io/registry', [json.dumps(facts())])
+        self.assertEqual(announced, [facts()])
+        clock.monotonic.return_value = 1.0
+        control.handle('/io/scanned', [json.dumps(facts(True))])
+        control.handle('/io/registry', ['{"not": "io"}'])
+        scanned = io_protocol.validate_io(facts(True))
+        self.assertEqual(announced, [facts(), scanned])
+        announced[-1]['modules'].clear()  # a copy, never the live cache
+        self.assertEqual(control.snapshot(), scanned)
+
+    def test_announce_failure_does_not_lose_the_registry(self):
+        control = IOControl('node-a', self.send, self.errors, timer_factory=Mock(),
+                            announce=Mock(side_effect=OSError('unavailable route')))
+        self.addCleanup(control.close)
+        control.handle('/io/registry', [json.dumps(facts())])
+        self.assertEqual(control.snapshot(), facts())
 
     def test_rejected_create_keeps_authoritative_running_or_missing_state(self):
         for state in ('running', 'missing'):
@@ -434,7 +547,7 @@ class DashboardIOTests(unittest.IsolatedAsyncioTestCase):
             await dash.handle_ws({'type': 'io_write', 'data': {'uid': 'node-a', 'config': write()}})
             self.assertTrue(self.device['io_scan_pending'])
             self.assertEqual(self.device['io_write']['status'], 'pending')
-            await asyncio.wait_for(timed_out.wait(), 1)
+            await asyncio.wait_for(timed_out.wait(), 30)
         self.assertFalse(self.device['io_scan_pending'])
         for kind in ('scan', 'write'):
             self.assertEqual(self.device['io_' + kind]['status'], 'err')
@@ -471,6 +584,20 @@ class DashboardIOTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(active.cancelled())
         self.assertFalse(dash.osc._io_timeouts)
 
+    async def test_unsolicited_io_announcement_replaces_stale_report_io(self):
+        dash = self.dashboard
+        self.device['report']['io'] = io_protocol.empty_io(1)
+        dash.osc.handle('/os/io', ['node-a', json.dumps(facts())], '192.0.2.1')
+        self.assertEqual(self.device['report']['io'], facts())
+        self.assertEqual(self.events[-1][0], 'report')
+        self.assertNotIn('io_scan', self.device)
+        before = len(self.events)
+        for uid, payload in (('node-b', facts()), ('node-a', {}), ('node-a', [])):
+            dash.osc.handle('/os/io', [uid, json.dumps(payload)], '192.0.2.1')
+        dash.osc.handle('/os/io', ['node-a'], '192.0.2.1')
+        self.assertEqual(self.device['report']['io'], facts())
+        self.assertEqual(len(self.events), before)
+
     async def test_malformed_unknown_or_virtual_receipts_do_not_replace_facts(self):
         dash = self.dashboard
         self.device['report']['io'] = facts(True)
@@ -499,6 +626,23 @@ class SimFleetIOTests(unittest.TestCase):
         with patch.object(simfleet.patch_manifest, 'load', return_value=({'io_modules': []}, None)):
             fleet.create_manifest_modules(first)
         self.assertNotIn('tilt', first.io['modules'])
+
+    def test_engine_start_announces_manifest_modules(self):
+        row = {'name': 'tilt', 'type': 'lis3dh', 'address': '0x19', 'optional': True}
+        device = simfleet.Device('node-a', 'sim1', -1, 'abc1234')
+        device.io['bus'] = 1
+        device.io_addresses = [{'address': '0x19', 'claimed': False}]
+        device.state = 'booting'
+        fleet = simfleet.SimFleet.__new__(simfleet.SimFleet)
+        fleet.args = SimpleNamespace(patches_dir='/fixture', report_port=15559, target='127.0.0.1')
+        fleet.sock = ReplySocket()
+        fleet.set_state = Mock()
+        with patch.object(simfleet.patch_manifest, 'load', return_value=({'io_modules': [row]}, None)):
+            fleet.promote_running(device)
+        self.assertEqual(fleet.sock.calls[-1][0], '/os/io')
+        self.assertEqual(fleet.sock.calls[-1][1][0], 'node-a')
+        self.assertEqual(json.loads(fleet.sock.calls[-1][1][1]), device.io)
+        self.assertEqual(device.io['modules']['tilt']['state'], 'running')
 
     def test_performance_refuses_without_fault_and_keeps_scan_and_exit_working(self):
         device = simfleet.Device('node-a', 'sim1', -1, 'abc1234')

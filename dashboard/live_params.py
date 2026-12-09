@@ -83,6 +83,20 @@ def automation_key(seat):
     return str(key) if key else str(seat.get("id"))
 
 
+# A parameter whose value no device is known to share is stored as an explicit
+# `None` in `seat["params"]` (JSON `null`), not as a missing key: a missing key
+# means "use the declaration default", which would be one more invented number.
+# Every durable scalar write overwrites it, so a write clears it with no extra
+# step (bug-3-free-lfo-estimate).
+UNKNOWN = None
+
+
+def is_unknown(seat, identity):
+    """True when a target's stored value is the explicit unknown marker."""
+    params = seat.get("params") if isinstance(seat, dict) else None
+    return isinstance(params, dict) and identity in params and params[identity] is UNKNOWN
+
+
 def automation_spec(entry, declaration):
     if not isinstance(entry, dict) or not isinstance(entry.get("args"), list):
         return None
@@ -186,6 +200,28 @@ def _lfo_value(identity, spec, entry, elapsed_ms):
         return first
     second = _random_value(identity, spec, cycle + 1)
     return first + (second - first) * _shape(phase, spec.curve)
+
+
+def value_unknown(entry, declaration, now):
+    """Whether a running generator leaves the held value unknowable.
+
+    A free LFO (and so free sample-and-hold and drift) runs on a random phase
+    each device draws for itself, and a fade started from an unknown value
+    carries that unknown until it completes. A synchronised generator or a
+    fade from a known value is an estimate the dashboard can stand behind.
+    """
+    spec = automation_spec(entry, declaration)
+    if spec is None:
+        return False
+    if spec.kind == "lfo":
+        return bool(spec.free)
+    if spec.kind != "fade" or not entry.get("from_unknown"):
+        return False
+    sent_at = entry.get("sent_at")
+    if isinstance(sent_at, bool) or not isinstance(sent_at, (int, float)):
+        return False
+    total_ms = sum(segment[1] for segment in spec.segments)
+    return (float(now) - float(sent_at)) * 1000.0 < total_ms
 
 
 def estimate_automation(identity, declaration, entry, now):

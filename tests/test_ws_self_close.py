@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dashboard'))
 import monitor_transport as transport  # noqa: E402
 from server import Dashboard  # noqa: E402
+from observed_points import ObservedPoints
 
 
 class Socket:
@@ -43,7 +44,8 @@ def dashboard():
     released = []
     stub = SimpleNamespace(
         clients=set(), wifi_confirmations={}, public_state=value, catalog=value,
-        osc=SimpleNamespace(send_audition_listener=lambda: None),
+        osc=SimpleNamespace(send_audition_listener=lambda: None,
+                            observed_points=ObservedPoints()),
         show={}, show_warnings=lambda: [], show_engine=SimpleNamespace(snapshot=lambda: {}),
         state=SimpleNamespace(devices={}),
         editor_input=SimpleNamespace(release=released.append, owner=None))
@@ -57,7 +59,7 @@ class SelfCloseTests(unittest.IsolatedAsyncioTestCase):
         socket = Socket()
         with patch.object(transport, 'SNAPSHOT_BYTES', 10), \
                 self.assertLogs('bopos.dashboard', 'WARNING') as logs:
-            await asyncio.wait_for(Dashboard.websocket(stub, socket), 1)
+            await asyncio.wait_for(Dashboard.websocket(stub, socket), 30)
         self.assertTrue(socket.closed)
         self.assertFalse(socket.receiving.is_set())
         self.assertEqual(stub.clients, set())

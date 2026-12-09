@@ -47,16 +47,16 @@ least the engine and entry point, so the entry point is not required to be
 {
   "engine": "pd",
   "entrypoint": "main.pd",
-  "params": [],
-  "events": [],
+  "controls": [],
   "caps": [],
   "slots": []
 }
 ```
 
-`params` declares the controls the dashboard can render. Each parameter uses
-an explicit `kind`: `float`, `int`, `toggle`, `enum`, or `text`. Optional
-`events` documents actions the patch handles. Each event has a `name`, optional
+`controls` is one ordered list of parameters and events the dashboard can
+render. Each parameter uses an explicit `kind`: `float`, `int`, `toggle`,
+`enum`, or `text`. Events use `kind: "event"` and document actions the patch
+handles. Each event has a `name`, optional
 structural `path`, and a `fields` list of up to 16 typed fields. A field is a
 parameter declaration without `path` or `dashboard` (same `name`, `kind`,
 range, `options` and `default`), plus an `optional` flag; optional fields trail
@@ -66,6 +66,13 @@ the field list like the parameter list, and the fire controls offer one control
 per field.
 Declarations do not filter event traffic, so well-formed undeclared identities
 are still delivered.
+
+Legacy manifests with separate `params` and `events` arrays still load as
+events followed by parameters. Use either that form or `controls`, never both.
+Changed editor saves write `controls`; saves with no semantic change preserve
+the original bytes. The `controls` form requires v1.1.0 nodes: keep legacy
+manifests until every device is updated, as described in
+[the mixed-fleet guidance](../docs/releasing.md#mixed-fleets).
 
 Missing or invalid manifests fail launch loudly. Patch-level `bopos.config`
 and its `SAMPLEPACKSURL` workflow are retired.

@@ -12,7 +12,7 @@ Bob's rulings, each one a check:
     a widget belonging to this tab, and it scopes the surface below it;
   * the Seat choice is shared -- picking a Seat on the Seats tab is the Seat
     the picker lands on;
-  * CUES sit above the surface;
+  * events and parameters share the manifest tree;
 
 Also pins the correction that came with the ratification: the Control tab hosts
 NO patch deployment -- the picker stays on the Patches tab.
@@ -178,6 +178,388 @@ def open_picker(scope):
     scope.locator(".target-picker[open]").wait_for()
 
 
+SEAT_ONE = '.live-card[data-live-scope="seat"][data-live-id="1"]'
+DENSITY_ROW = '.live-param[data-param-path="density"]'
+SEEDED_CARDS = (
+    "if (!sessionStorage.getItem('seeded')) { sessionStorage.setItem("
+    "'seeded', '1'); localStorage.setItem('bopos.control.cards', "
+    "JSON.stringify({version: 1, targets: ['all', '1']})); }")
+
+
+def wait_until(page, expression, arg=None, timeout=4000):
+    """True when the page expression holds within `timeout` ms. Bounded, so a
+    regression fails the check rather than hanging the journey."""
+    try:
+        page.wait_for_function(expression, arg=arg, timeout=timeout)
+        return True
+    except PlaywrightTimeout:
+        return False
+
+
+def drag_tracks_pointer(page, card, label):
+    """bug-1-slider-drag: a slider drag follows the held pointer.
+
+    Each drag presses, then moves in three stages with the mouse still down,
+    pausing long enough for the host's echo of the first `set_live_param` to
+    arrive. Before the fix that echo re-appended every card, which blurred the
+    slider and ended the drag at its first value on every attempt.
+    """
+    selector = f"#control-column-host {card} {DENSITY_ROW} input[type=range]"
+    page.locator(selector).first.wait_for()
+    start, ends = .2, (.8, .3, .9, .1, .7)
+    stuck = []
+    for end in ends:
+        # One evaluate for scroll and rect: heartbeats re-render the card, so
+        # a locator resolved between two calls can find nothing.
+        box = page.evaluate("""s => {
+          const node = document.querySelector(s);
+          node.scrollIntoView({block: 'center'});
+          const r = node.getBoundingClientRect();
+          return {x: r.x, y: r.y, width: r.width, height: r.height};
+        }""", selector)
+        y = box["y"] + box["height"] / 2
+        page.mouse.move(box["x"] + box["width"] * start, y)
+        page.mouse.down()
+        try:
+            for stage in (1, 2, 3):
+                target = start + (end - start) * stage / 3
+                page.mouse.move(box["x"] + box["width"] * target, y, steps=4)
+                page.wait_for_timeout(150)
+                value = float(page.evaluate(
+                    "s => document.querySelector(s).value", selector))
+                if abs(value - target) > .06:
+                    stuck.append((start, end, stage, target, value))
+                    break
+        finally:
+            page.mouse.up()
+        page.wait_for_timeout(300)
+        start = end
+    check(f"{label}: five drags each follow the pointer to their endpoint",
+          not stuck, repr(stuck))
+
+
+def slider_drag_journey(browser, base_url):
+    page = browser.new_page(viewport={"width": 1440, "height": 1200})
+    page.set_default_timeout(12000)
+    page.add_init_script(SEEDED_CARDS)
+    page.goto(base_url + "#control")
+    page.wait_for_selector("#control-column-host .live-card "
+                           "input[data-live-param]")
+    page.wait_for_timeout(700)
+    drag_tracks_pointer(page, '.live-card[data-live-scope="all"]',
+                        "Control all card")
+    drag_tracks_pointer(page, SEAT_ONE, "Control Seat card")
+    page.close()
+
+
+def automation_shows_journey(browser, base_url):
+    """bug-1-slider-drag, second fault: automation shows without a refresh.
+
+    Remote is already open with a button focused inside its generator drawer.
+    That focus used to hold Remote's render guard indefinitely, so a
+    generator applied from Control (or from Remote itself) ran on the devices
+    while Remote's slider stayed static until a reload.
+    """
+    remote = browser.new_page(viewport={"width": 1024, "height": 900})
+    remote.set_default_timeout(12000)
+    remote.goto(base_url + "/facilitator")
+    remote.wait_for_selector(f"{SEAT_ONE} input[data-live-param]")
+    remote.locator(f"{SEAT_ONE} {DENSITY_ROW} [data-gen-toggle]").click()
+    remote.locator(f'{SEAT_ONE} [data-gen-kind-tab="lfo"]').click()
+    control = browser.new_page(viewport={"width": 1440, "height": 1200})
+    control.set_default_timeout(12000)
+    control.add_init_script(SEEDED_CARDS)
+    control.goto(base_url + "#control")
+    control.wait_for_selector(f"#control-column-host {SEAT_ONE} "
+                              "input[data-live-param]")
+    control.wait_for_timeout(700)
+    control_seat = f"#control-column-host {SEAT_ONE}"
+    control.locator(f"{control_seat} {DENSITY_ROW} [data-gen-toggle]").click()
+    automated = ("s => document.querySelectorAll("
+                 "s + ' .live-param.automated').length === 1")
+    control.click(f"{control_seat} [data-gen-apply]")
+    check("a generator applied on Control shows on an open Remote, no reload",
+          wait_until(remote, automated, SEAT_ONE))
+    check("the same generator shows on the Control card that applied it",
+          wait_until(control, automated, control_seat))
+    control.click(f"{control_seat} [data-gen-stop]")
+    stopped = automated.replace("=== 1", "=== 0")
+    check("Stop clears the automation on Remote",
+          wait_until(remote, stopped, SEAT_ONE))
+    remote.click(f"{SEAT_ONE} [data-gen-apply]")
+    check("a generator applied on Remote shows on Remote itself",
+          wait_until(remote, automated, SEAT_ONE))
+    remote.click(f"{SEAT_ONE} [data-gen-stop]")
+    wait_until(remote, stopped, SEAT_ONE)
+    control.close()
+    remote.close()
+
+
+READ_FREE_ROW = """([prefix, rowSel]) => {
+  const row = document.querySelector(prefix + ' ' + rowSel);
+  if (!row) return null;
+  const wrap = row.querySelector('.live-param-range-wrap');
+  const box = row.querySelector('output.live-param-value');
+  const input = row.querySelector('input[type=range]');
+  return {
+    automated: row.classList.contains('automated'),
+    pulsing: row.classList.contains('auto-pulse'),
+    mixed: row.classList.contains('mixed'),
+    marker: !!row.querySelector('.live-param-marker'),
+    dots: box.dataset.dots === 'true',
+    text: box.textContent.trim(),
+    boxLabel: box.getAttribute('aria-label'),
+    label: input.getAttribute('aria-label'),
+    fill: getComputedStyle(wrap.querySelector('.live-param-fill')).display,
+    hatch: getComputedStyle(wrap.querySelector('.live-param-fill')).backgroundImage,
+    line: getComputedStyle(wrap, '::after').display,
+  };
+}"""
+
+
+def free_lfo_stop_fade_journey(browser, base_url):
+    """bug-3-free-lfo-estimate: a free LFO's card never presents a position it
+    cannot know, and Stop leaves the value unknown, not an estimate.
+
+    Free means each device draws its own phase, so the dashboard has nothing
+    true to show: the running row pulses with no marker, fill or position
+    line; after Stop the row takes the existing mixed look and says
+    "unknown" rather than showing the number the dashboard guessed; a fade
+    started from there pulses (its origin is unknown on the devices too) and,
+    once complete, the row shows the destination every device now holds.
+    Control and Remote render the same component, so both are read.
+    """
+    control = browser.new_page(viewport={"width": 1440, "height": 1200})
+    control.set_default_timeout(12000)
+    control.add_init_script(SEEDED_CARDS)
+    control.goto(base_url + "#control")
+    control_seat = f"#control-column-host {SEAT_ONE}"
+    control.wait_for_selector(f"{control_seat} input[data-live-param]")
+    control.wait_for_timeout(700)
+    remote = browser.new_page(viewport={"width": 1024, "height": 900})
+    remote.set_default_timeout(12000)
+    remote.goto(base_url + "/facilitator")
+    remote.wait_for_selector(f"{SEAT_ONE} input[data-live-param]")
+
+    def read(page, prefix):
+        return page.evaluate(READ_FREE_ROW, [prefix, DENSITY_ROW])
+
+    def settle(page, prefix, key, value):
+        # Bounded poll in the page: heartbeats re-render the row.
+        return wait_until(
+            page,
+            """([prefix, rowSel, key, value]) => {
+              const row = document.querySelector(prefix + ' ' + rowSel);
+              if (!row) return false;
+              const states = {
+                pulsing: row.classList.contains('auto-pulse'),
+                mixed: row.classList.contains('mixed'),
+                automated: row.classList.contains('automated'),
+              };
+              return states[key] === value;
+            }""", [prefix, DENSITY_ROW, key, value], timeout=8000)
+
+    # A free LFO from the drawer.
+    control.locator(f"{control_seat} {DENSITY_ROW} [data-gen-toggle]").click()
+    control.locator(f'{control_seat} [data-gen-kind-tab="lfo"]').click()
+    # The checkbox sits under its pill; click what the operator clicks.
+    control.locator(
+        f'{control_seat} .live-gen-pill:has([data-param-lfo="free"])').click()
+    control.click(f"{control_seat} [data-gen-apply]")
+    check("a free LFO's row pulses on Control",
+          settle(control, control_seat, "pulsing", True))
+    check("a free LFO's row pulses on Remote",
+          settle(remote, SEAT_ONE, "pulsing", True))
+    for page, prefix, surface_name in ((control, control_seat, "Control"),
+                                       (remote, SEAT_ONE, "Remote")):
+        running = read(page, prefix)
+        check(f"a running free LFO shows no marker, fill or position line "
+              f"on {surface_name}",
+              running["automated"] and not running["marker"]
+              and running["dots"] and running["fill"] == "none"
+              and running["line"] == "none", repr(running))
+        check(f"a running free LFO's name says free on {surface_name}",
+              running["label"] == "density, automated, free sine LFO",
+              repr(running["label"]))
+
+    # Stop: no estimate, the card's mixed look and the word "unknown".
+    control.click(f"{control_seat} [data-gen-stop]")
+    check("Stop of a free LFO shows the unknown (mixed) look on Control",
+          settle(control, control_seat, "mixed", True))
+    check("Stop of a free LFO shows the unknown (mixed) look on Remote",
+          settle(remote, SEAT_ONE, "mixed", True))
+    for page, prefix, surface_name in ((control, control_seat, "Control"),
+                                       (remote, SEAT_ONE, "Remote")):
+        stopped = read(page, prefix)
+        check(f"a stopped free LFO shows dots, a hatched fill and no "
+              f"position line on {surface_name}, no invented number",
+              not stopped["automated"] and not stopped["pulsing"]
+              and stopped["dots"] and stopped["text"] == "·····"
+              and "repeating-linear-gradient" in stopped["hatch"]
+              and stopped["line"] == "none", repr(stopped))
+        check(f"a stopped free LFO says its value is unknown on {surface_name}",
+              stopped["boxLabel"] == "density value, unknown"
+              and stopped["label"] == "density, unknown", repr(stopped))
+    stored = control.evaluate(
+        "() => installation.seats['1'].params.density")
+    check("the server stores the explicit unknown marker, not a number",
+          stored is None, repr(stored))
+    reloaded = browser.new_page(viewport={"width": 1440, "height": 1200})
+    reloaded.set_default_timeout(12000)
+    reloaded.add_init_script(SEEDED_CARDS)
+    reloaded.goto(base_url + "#control")
+    reloaded.wait_for_selector(f"{control_seat} input[data-live-param]")
+    check("a page opened after Stop still shows unknown",
+          settle(reloaded, control_seat, "mixed", True))
+    reloaded.close()
+
+    # A fade from there: nothing to animate from, so it pulses, then lands.
+    control.locator(f'{control_seat} [data-gen-kind-tab="fade"]').click()
+    control.locator(f"{control_seat} [data-param-segment-value]").fill("0.9")
+    control.locator(f"{control_seat} [data-param-segment-duration]").fill("4")
+    control.locator(f"{control_seat} [data-param-segment-unit]").select_option("s")
+    control.click(f"{control_seat} [data-gen-apply]")
+    check("a fade started from unknown pulses on Control",
+          settle(control, control_seat, "pulsing", True))
+    check("a fade started from unknown pulses on Remote",
+          settle(remote, SEAT_ONE, "pulsing", True))
+    fading = read(control, control_seat)
+    check("a fade from unknown shows dots and no position while it runs",
+          fading["dots"] and fading["fill"] == "none"
+          and fading["line"] == "none" and not fading["mixed"],
+          repr(fading))
+    check("the fade's end clears the pulse on Control",
+          settle(control, control_seat, "pulsing", False))
+    check("the fade's end clears the pulse on Remote",
+          settle(remote, SEAT_ONE, "pulsing", False))
+    for page, prefix, surface_name in ((control, control_seat, "Control"),
+                                       (remote, SEAT_ONE, "Remote")):
+        landed = read(page, prefix)
+        check(f"after the fade the row shows the destination on {surface_name}",
+              not landed["mixed"] and not landed["automated"]
+              and landed["text"] == "0.9" and landed["fill"] != "none",
+              repr(landed))
+    control.close()
+    remote.close()
+
+
+READ_ROW = """([prefix, rowSel]) => {
+  const row = document.querySelector(prefix + ' ' + rowSel);
+  if (!row) return null;
+  const wrap = row.querySelector('.live-param-range-wrap');
+  const marker = row.querySelector('.live-param-marker');
+  const w = wrap.getBoundingClientRect();
+  return {
+    value: Number(row.querySelector('input[type=range]').value),
+    automated: row.classList.contains('automated'),
+    marker: marker ? (marker.getBoundingClientRect().right - w.left) / w.width - 1 : null,
+  };
+}"""
+
+
+def clock_skew_journey(browser, base_url):
+    """bug-2-clock-skew-automation: a browser whose clock differs from the
+    host's still shows a fade and a synchronised LFO where the host has them.
+
+    The page used to work out how far a generator had run from the host's
+    `sent_at` and its own clock. A browser 60 s ahead saw a 6 s fade as long
+    finished (never automated, already at its target); one 60 s behind saw it
+    never start; one 2.5 s ahead drew the LFO half a cycle out. The reference
+    page keeps the real clock (this process shares the host's), and each
+    skewed page, Control and Remote, must agree with it.
+    """
+    reference = browser.new_page(viewport={"width": 1440, "height": 1200})
+    reference.set_default_timeout(12000)
+    reference.add_init_script(SEEDED_CARDS)
+    reference.goto(base_url + "#control")
+    ref_seat = f"#control-column-host {SEAT_ONE}"
+    reference.wait_for_selector(f"{ref_seat} input[data-live-param]")
+    reference.wait_for_timeout(700)
+
+    def open_drawer():
+        if reference.locator(f"{ref_seat} [data-gen-apply]").count() == 0:
+            reference.locator(
+                f"{ref_seat} {DENSITY_ROW} [data-gen-toggle]").click()
+            reference.wait_for_selector(f"{ref_seat} [data-gen-apply]")
+
+    def apply_fade():
+        open_drawer()
+        reference.locator(f'{ref_seat} [data-gen-kind-tab="fade"]').click()
+        reference.fill(f"{ref_seat} [data-param-segment-value]", "0.9")
+        reference.fill(f"{ref_seat} [data-param-segment-duration]", "6")
+        reference.click(f"{ref_seat} [data-gen-apply]")
+
+    def apply_lfo():
+        reference.locator(f'{ref_seat} [data-gen-kind-tab="lfo"]').click()
+        reference.fill(f'{ref_seat} [data-param-lfo="period"]', "7")
+        free = reference.locator(f'{ref_seat} [data-param-lfo="free"]')
+        if free.is_checked():
+            reference.locator(ref_seat).get_by_text("free", exact=True).first.click()
+        reference.click(f"{ref_seat} [data-gen-apply]")
+
+    def stop():
+        reference.click(f"{ref_seat} [data-gen-stop]")
+        wait_until(reference, "s => document.querySelectorAll("
+                   "s + ' .live-param.automated').length === 0", SEAT_ONE)
+
+    for offset_ms in (60000, 2500, -60000):
+        label = f"browser clock {offset_ms / 1000:+g} s"
+        context = browser.new_context(viewport={"width": 1440, "height": 1200})
+        context.add_init_script(
+            "const realNow = Date.now.bind(Date);"
+            f"Date.now = () => realNow() + ({offset_ms});")
+        context.add_init_script(SEEDED_CARDS)
+        control = context.new_page()
+        remote = context.new_page()
+        for page in (control, remote):
+            page.set_default_timeout(12000)
+        control.goto(base_url + "#control")
+        remote.goto(base_url + "/facilitator")
+        control_prefix = f"#control-column-host {SEAT_ONE}"
+        control.wait_for_selector(f"{control_prefix} input[data-live-param]")
+        remote.wait_for_selector(f"{SEAT_ONE} input[data-live-param]")
+        pages = (("Control", control, control_prefix),
+                 ("Remote", remote, SEAT_ONE))
+
+        def sample():
+            ref = reference.evaluate(READ_ROW, [ref_seat, DENSITY_ROW])
+            out = {}
+            for name, page, prefix in pages:
+                out[name] = page.evaluate(READ_ROW, [prefix, DENSITY_ROW])
+            return ref, out
+
+        apply_fade()
+        reference.wait_for_timeout(1200)
+        for step in range(2):
+            ref, seen = sample()
+            for name, row in seen.items():
+                ok = (row is not None and row["automated"]
+                      and ref is not None
+                      and abs(row["value"] - ref["value"]) < .12)
+                check(f"{label}: {name} fade tracks the host "
+                      f"(sample {step + 1})", ok, f"reference={ref} page={row}")
+            reference.wait_for_timeout(1800)
+        reference.wait_for_timeout(2200)
+        stop()
+        reference.wait_for_timeout(600)
+
+        open_drawer()
+        apply_lfo()
+        reference.wait_for_timeout(1500)
+        for step in range(3):
+            ref, seen = sample()
+            for name, row in seen.items():
+                ok = (row is not None and row["marker"] is not None
+                      and ref is not None and ref["marker"] is not None
+                      and abs(row["marker"] - ref["marker"]) < .12)
+                check(f"{label}: {name} synchronised LFO tracks the host "
+                      f"(sample {step + 1})", ok, f"reference={ref} page={row}")
+            reference.wait_for_timeout(900)
+        stop()
+        context.close()
+    reference.close()
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="bopos-control-tab-") as temp:
         state_path = make_fixture(temp)
@@ -278,23 +660,19 @@ def main():
                       [item.strip() for item in chips]
                       == ["All", "frontg0", "1", "2"], repr(chips))
 
-                # --- events sit above the parameters, inside the panel ---
-                # `/cue` is retired (thread 44 child 4) and the top event panel
-                # went with it (`04-event-fire-affordance`): firing lives on the
-                # panel's own rows, and the Events section leads the card.
+                # Events and parameters share the manifest's order in one tree.
                 check("the retired top event panel is gone",
                       page.evaluate(
                           "() => !document.querySelector('#event-panel')"
                           " && !document.querySelector('#event-lead')"))
-                check("events sit above parameters in the panel",
-                      page.evaluate(
-                          "() => { const card ="
-                          " document.querySelector('#control-column-host .live-card');"
-                          " const sections = [...card.querySelectorAll("
-                          "'.live-control-section')].map(node =>"
-                          " node.className.includes('-events')"
-                          " ? 'events' : 'parameters');"
-                          " return sections[0] === 'events'; }"))
+                check("legacy declarations share one Control tree in projected order",
+                      page.evaluate("""() => {
+                        const card=document.querySelector('#control-column-host .live-card');
+                        const trees=card.querySelectorAll('.live-control-section-tree');
+                        return trees.length === 1 && JSON.stringify(
+                          [...trees[0].children].filter(e => e.matches('.live-param,.live-param-event'))
+                            .map(e => e.dataset.paramPath)) === JSON.stringify(['go','density']);
+                      }"""))
 
                 # --- the filter scopes the surface ---
                 frame.locator('.live-card[data-live-scope="all"]').wait_for()
@@ -644,6 +1022,10 @@ def main():
                 check("no standalone page errors", not standalone_errors,
                       repr(standalone_errors))
                 standalone.close()
+                slider_drag_journey(browser, base_url)
+                automation_shows_journey(browser, base_url)
+                clock_skew_journey(browser, base_url)
+                free_lfo_stop_fade_journey(browser, base_url)
                 browser.close()
         finally:
             stop_process(fleet)

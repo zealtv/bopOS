@@ -66,13 +66,13 @@ def write_fixture(temp):
 
 def field_row(page, index):
     return page.locator(
-        '#manifest-events .manifest-event[data-event-index="1"] .manifest-field'
+        '#manifest-controls .manifest-event[data-control-index="2"] .manifest-field'
     ).nth(index)
 
 
 def author_field(page, index, name, kind, **values):
     """Fill one field row the way a person would: name, kind, then the rest."""
-    page.locator('#manifest-events [data-add-field="1"]').click()
+    page.locator('#manifest-controls [data-add-field="2"]').click()
     row = field_row(page, index)
     row.locator('[data-manifest-field="name"]').fill(name)
     row.locator('[data-manifest-field="kind"]').select_option(kind)
@@ -130,11 +130,11 @@ def main():
                 page.wait_for_function(
                     "() => !document.querySelector('#manifest-add-event').disabled")
                 check("the event row has no arity control",
-                      page.locator('#manifest-events [data-manifest-field="arity"]').count() == 0
-                      and page.locator("#manifest-events [data-event-default]").count() == 0)
+                      page.locator('#manifest-controls [data-manifest-field="arity"]').count() == 0
+                      and page.locator("#manifest-controls [data-event-default]").count() == 0)
                 page.click("#manifest-add-event")
-                page.locator('#manifest-events .manifest-event').nth(1).locator(
-                    ':scope > label input[data-manifest-field="name"]').fill("play")
+                page.locator('#manifest-controls .manifest-event').nth(1).locator(
+                    ':scope > label input[data-manifest-field="address"]').fill("play")
                 author_field(page, 0, "folder", "text")
                 author_field(page, 1, "density", "float", min=0, max=1, default=1,
                              optional=True)
@@ -156,24 +156,23 @@ def main():
                       ).count() == 0)
                 field_row(page, 5).locator("[data-remove-field]").click()
                 check("a field can be removed",
-                      page.evaluate("() => manifestDraft.events[1].fields.length") == 5)
+                      page.evaluate("() => manifestDraft.controls[2].fields.length") == 5)
                 drag_before(page,
                             field_row(page, 4).locator('[data-manifest-drag="fields"]'),
                             field_row(page, 3))
                 order = page.evaluate(
-                    "() => manifestDraft.events[1].fields.map(field => field.name)")
+                    "() => manifestDraft.controls[2].fields.map(field => field.name)")
                 check("a field can be reordered by its handle",
                       order == ["folder", "density", "mode", "count", "play2end"],
                       repr(order))
 
                 # An event qualifies by path like a param (`point/0/start`).
                 page.click("#manifest-add-event")
-                start_row = page.locator('#manifest-events .manifest-event').nth(2)
+                start_row = page.locator('#manifest-controls .manifest-event').nth(2)
                 start_row.locator(
-                    ':scope > label input[data-manifest-field="path"]').fill("point/0")
-                start_row.locator(
-                    ':scope > label input[data-manifest-field="name"]').fill("start")
-                page.locator('#manifest-events [data-add-field="2"]').click()
+                    ':scope > label input[data-manifest-field="address"]').fill("point/0/start")
+                start_row.locator('[data-manifest-field="address"]').press("Tab")
+                page.locator('#manifest-controls [data-add-field="3"]').click()
                 start_row.locator('.manifest-field [data-manifest-field="name"]').fill("file")
                 start_row.locator('.manifest-field [data-manifest-field="kind"]'
                                   ).select_option("text")
@@ -184,13 +183,14 @@ def main():
                     "?.textContent||''; return text && !text.includes('Saving manifest'); }")
                 with open(manifest, encoding="utf-8") as source:
                     saved = json.load(source)
+                events = [item for item in saved["controls"] if item["kind"] == "event"]
                 check("an event saves its path",
-                      saved["events"][2] == {
-                          "name": "start", "path": ["point", "0"],
+                      events[2] == {
+                          "kind": "event", "name": "start", "path": ["point", "0"],
                           "fields": [{"name": "file", "kind": "text", "optional": False}],
                           "dashboard": False},
-                      repr(saved["events"][2:]))
-                play = next((event for event in saved["events"]
+                      repr(events[2:]))
+                play = next((event for event in events
                              if event["name"] == "play"), {})
                 expected = [
                     {"name": "folder", "kind": "text", "optional": False},
@@ -212,17 +212,17 @@ def main():
                       and "defaults" not in play,
                       f"feedback={feedback!r} saved={play!r}")
                 check("an event without fields saves as an empty list",
-                      saved["events"][0] == {"name": "strike", "fields": [],
+                      events[0] == {"kind": "event", "name": "strike", "fields": [],
                                              "dashboard": False},
-                      repr(saved["events"][0]))
+                      repr(events[0]))
 
                 # ---- reload -------------------------------------------------
                 page.reload()
                 page.wait_for_selector("#ws-status.online")
                 page.wait_for_selector(
-                    '#manifest-events .manifest-event[data-event-index="1"] .manifest-field')
+                    '#manifest-controls .manifest-event[data-control-index="2"] .manifest-field')
                 loaded = page.evaluate("""() => [...document.querySelectorAll(
-                  '#manifest-events .manifest-event[data-event-index="1"] .manifest-field')]
+                  '#manifest-controls .manifest-event[data-control-index="2"] .manifest-field')]
                   .map(row => ({
                     name: row.querySelector('[data-manifest-field=name]').value,
                     kind: row.querySelector('[data-manifest-field=kind]').value,
@@ -235,15 +235,15 @@ def main():
                           ("mode", "enum", True, "1"), ("count", "int", True, "3"),
                           ("play2end", "toggle", True, "0")], repr(loaded))
                 check("a reloaded editor shows the event path",
-                      page.locator('#manifest-events .manifest-event[data-event-index="2"]'
-                                   ' > label input[data-manifest-field="path"]'
-                                   ).input_value() == "point/0")
+                      page.locator('#manifest-controls .manifest-event[data-control-index="3"]'
+                                   ' > label input[data-manifest-field="address"]'
+                                   ).input_value() == "point/0/start")
 
                 # A required field after an optional one is the validator's
                 # call; the editor shows its words rather than saving.
                 field_row(page, 0).locator('[data-manifest-field="optional"]').check()
                 field_row(page, 0).locator('[data-manifest-field="default"]').fill("x")
-                page.locator('#manifest-events .manifest-event[data-event-index="1"]'
+                page.locator('#manifest-controls .manifest-event[data-control-index="2"]'
                              ).locator('[data-add-field]').click()
                 field_row(page, 5).locator('[data-manifest-field="name"]').fill("late")
                 page.click("#manifest-save")

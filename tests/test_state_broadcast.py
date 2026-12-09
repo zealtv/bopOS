@@ -74,6 +74,17 @@ class StateBroadcastPayloadTests(unittest.IsolatedAsyncioTestCase):
         if data["host_git_rev"]:
             self.assertRegex(data["host_git_rev"], r"^[0-9a-f]{7}$")
 
+    async def test_state_carries_the_host_clock_for_browser_skew_estimates(self):
+        """bug-2-clock-skew-automation: browsers estimate their clock's offset
+        from the host's using `host_now` (seconds, time.time()) on each state,
+        so a generator's `sent_at` can be measured against host time."""
+        import time
+        before = time.time()
+        data = await self.delivered()
+        after = time.time()
+        self.assertIsInstance(data["host_now"], float)
+        self.assertTrue(before <= data["host_now"] <= after, data["host_now"])
+
     async def test_settings_facts_carry_the_values_the_host_speaks(self):
         """The Settings tab's Dashboard section reads these keys verbatim."""
         from python import osc_contract

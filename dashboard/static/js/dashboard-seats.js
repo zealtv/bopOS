@@ -28,9 +28,9 @@ function groupById(id) {
 }
 function submitGroupName(name, id = null) {
   if (name === null) return;
-  const reserved = /^(?:all|bop|os|io|sync|e|p|g?[0-9]+)$/;
+  const reserved = /^(?:all|bop|os|io|sync|e|p|pt|point|g?[0-9]+)$/;
   if (!name.length || name.length > 32 || /[^a-z0-9_-]/.test(name) || reserved.test(name)) {
-    groupMessage = "Group names must use 1–32 lowercase letters, digits, _ or -. Reserved names: all, bop, os, io, sync, e, p, all digits and g<digits>.";
+    groupMessage = "Group names must use 1–32 lowercase letters, digits, _ or -. Reserved names: all, bop, os, io, sync, e, p, pt, point, all digits and g<digits>.";
   } else if (groupCatalog().some((group) => group.name === name && group.id !== id)) {
     groupMessage = "Group names must be unique within the project.";
   } else {
@@ -139,8 +139,8 @@ function renderGroups() {
         `<small>g${id} · ${count} ${count === 1 ? "Seat" : "Seats"}</small>`,
         `</span>`,
         `</button>
-      <button class="group-eye" data-group-eye="${id}" aria-pressed="${visible}" aria-label="${esc(action)}" title="${esc(action)}">${eyeIcon(visible)}</button>
-      <details class="group-overflow icon-menu"><summary aria-label="Actions for ${esc(group.name)}" title="Group actions">…</summary>`,
+      <button class="group-eye" data-group-eye="${id}" aria-pressed="${visible}" aria-label="${esc(action)}" ${Tip.attrs(action, {control: true})}>${eyeIcon(visible)}</button>
+      <details class="group-overflow icon-menu"><summary aria-label="Actions for ${esc(group.name)}" ${Tip.attrs("Group actions", {control: true})}><span class="group-overflow-dots" aria-hidden="true"></span></summary>`,
         `<div>`,
         `<button data-group-rename="${id}">Rename</button>`,
         `<button data-group-delete="${id}" class="danger">Delete</button>`,
@@ -295,7 +295,7 @@ function seatRow(seat) {
     state = d?.virtual ? "sim" : d?.online ? "live" : "empty";
   const uid = d?.uid || "";
   const name = seat.name || `Seat ${seat.id}`;
-  const classes = `${Number(seat.id) === Number(selectedSeat) ? "selected" : ""} ${badgeTone(d?.patch_badge)}`;
+  const classes = `${Number(seat.id) === Number(selectedSeat) ? "selected" : ""} ${Spatial.hoveredSeat === Number(seat.id) ? "seat-map-hover" : ""} ${badgeTone(d?.patch_badge)}`;
   const tone = state === "live" ? "online" : state === "sim" ? "sim" : "offline";
   const heartbeat = uid ? heartbeatBlip(uid) : "";
   return [
@@ -324,6 +324,7 @@ function renderRoom() {
     ox.max = room.width ?? 10;
     oy.max = room.depth ?? 8;
   }
+  applySeatsLayout();
 }
 ["room-w", "room-d", "origin-x", "origin-y"].forEach((id) => {
   const input = document.getElementById(id);
@@ -336,7 +337,92 @@ function renderRoom() {
       });
 });
 
-function selectSeat(id) {
+// The operator's chosen map width, as a fraction of the tab's content width, kept in
+// this browser. Null until they drag (or nudge) the divider: the aspect-driven default
+// holds until then, and a double-click on the divider returns to it.
+const SEATS_MAP_KEY = "bopos.seats.mapFraction";
+let seatsMapFrac = null;
+try {
+  const stored = parseFloat(localStorage.getItem(SEATS_MAP_KEY));
+  if (stored > 0 && stored < 1) seatsMapFrac = stored;
+} catch (e) { /* storage blocked: the default layout holds */ }
+function setSeatsMapFrac(frac) {
+  seatsMapFrac = frac;
+  try {
+    if (frac == null) localStorage.removeItem(SEATS_MAP_KEY);
+    else localStorage.setItem(SEATS_MAP_KEY, String(frac));
+  } catch (e) { /* kept for this page load only */ }
+  applySeatsLayout();
+}
+let seatsPlan = null, seatsAvailW = 1;
+
+// The tab's page layout (css/seats-map.css): side by side or stacked, and the width
+// of the map column, from SpatialCamera.layoutFor. Guarded: a page without the
+// tab, or without the camera module, keeps its stylesheet's defaults.
+function applySeatsLayout() {
+  const tab = document.getElementById("tab-seats");
+  if (!tab || tab.hidden || typeof SpatialCamera === "undefined") return;
+  const strip = tab.querySelector(".seats-strip"), section = document.getElementById("spatial-section");
+  if (!strip || !section) return;
+  const style = getComputedStyle(tab);
+  const width = tab.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const height = tab.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  const room = installation?.room || {};
+  const aspect = (room.width || 10) / (room.depth || 8);
+  for (let pass = 0; pass < 2; pass++) {   // the strip can wrap again once the tab narrows
+    const foot = [...section.children].filter((el) => el.id !== "spatial" && !el.hidden)
+      .reduce((sum, el) => sum + el.offsetHeight, 0);
+    const plan = SpatialCamera.layoutFor(width, height, aspect,
+      { strip: strip.offsetHeight, foot, frac: seatsMapFrac });
+    seatsPlan = plan; seatsAvailW = width;
+    if (tab.dataset.layout !== plan.mode) tab.dataset.layout = plan.mode;
+    tab.style.setProperty("--seats-tab-w", `${plan.tabW}px`);
+    tab.style.setProperty("--seats-map-w", `${plan.mapW}px`);
+    tab.style.setProperty("--seats-stage-h", `${plan.stageH}px`);
+  }
+  const divider = document.getElementById("seats-divider");
+  if (divider) {
+    divider.setAttribute("aria-valuemin", String(Math.round(100 * seatsPlan.mapMin / width)));
+    divider.setAttribute("aria-valuemax", String(Math.round(100 * seatsPlan.mapMax / width)));
+    divider.setAttribute("aria-valuenow", String(Math.round(100 * seatsPlan.mapW / width)));
+  }
+}
+// The divider: drag it, or focus it and nudge with the arrow keys (2% of the tab's
+// width; 10% with Shift); a double-click resets. Each move stores a fraction that
+// layoutFor clamps afresh on every resize.
+(function wireSeatsDivider() {
+  const divider = document.getElementById("seats-divider");
+  if (!divider) return;
+  if (window.Tip) Tip.attach(divider, "Drag to resize the map. Arrow keys nudge it (Shift for more); double-click restores the automatic width.");
+  const work = divider.parentElement;
+  divider.addEventListener("pointerdown", (event) => {
+    if (event.button > 0) return;
+    event.preventDefault();
+    divider.setPointerCapture(event.pointerId);
+    divider.classList.add("dragging");
+  });
+  divider.addEventListener("pointermove", (event) => {
+    if (!divider.classList.contains("dragging")) return;
+    const left = work.getBoundingClientRect().left;
+    setSeatsMapFrac(Math.min(0.99, Math.max(0.01, (event.clientX - left - 8) / seatsAvailW)));
+  });
+  const release = () => divider.classList.remove("dragging");
+  divider.addEventListener("pointerup", release);
+  divider.addEventListener("pointercancel", release);
+  divider.addEventListener("dblclick", () => setSeatsMapFrac(null));
+  divider.addEventListener("keydown", (event) => {
+    const dir = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!dir || !seatsPlan) return;
+    event.preventDefault();
+    const step = event.shiftKey ? 0.1 : 0.02;
+    setSeatsMapFrac(Math.min(0.99, Math.max(0.01, seatsPlan.mapW / seatsAvailW + dir * step)));
+  });
+})();
+if (typeof ResizeObserver !== "undefined" && document.getElementById("tab-seats")) {
+  new ResizeObserver(() => applySeatsLayout()).observe(document.getElementById("tab-seats"));
+}
+
+function selectSeat(id, from = "list") {
   activateSeatSidebar("seats");
   // The Control tab's target picker follows the same shared key, so choosing a
   // Seat here is the target it lands on (37/10, kept by
@@ -349,6 +435,8 @@ function selectSeat(id) {
   if (d && !d.declared) ws.send("request_params", { uid: d.uid });
   if (d) ws.send("request_patches", { uid: d.uid });
   render();
+  if (from !== "list") Spatial.scrollWithin($("#assigned"), $("#assigned .device-row[data-seat-id=\"" + Number(id) + "\"]"));
+  Spatial.selectionChanged(id, from);
 }
 
 function renderSeatDetail() {
@@ -432,6 +520,7 @@ function renderSeatDetail() {
     `<button id="seat-remove" class="danger">Delete Seat</button>`,
     `</div>
     <div class="assign">`,
+    `<button id="seat-show-map" ${(seat.positions || []).length ? "" : "disabled"} ${Tip.attrs("Centre the map on this Seat and zoom in until its neighbours read clearly.", {control: true})}>Show on map</button>`,
     `<button id="seat-open-control">Open in Control</button>`,
     `</div>`,
     `</div>
@@ -508,6 +597,7 @@ function renderSeatDetail() {
   // columns destroy an arrangement with no undo. Additive instead -- focus a
   // column already showing this Seat, else append one -- and it performs the
   // tab switch the ambient version never did.
+  $("#seat-show-map").onclick = () => Spatial.showOnMap(Number(seat.id));
   $("#seat-open-control").onclick = () => {
     window.ControlHost?.openSeat(Number(seat.id));
     activateTab("control");

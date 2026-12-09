@@ -28,3 +28,7 @@
 .project-dialog p{font-size:12px;margin:0 0 14px}
 .project-dialog footer{display:flex;justify-content:flex-end;gap:8px}
 .project-dialog fieldset+footer{margin-top:14px}
+
+/* Keep context names readable at the tablet wrap. The header may wrap the
+   audio group onto the following row rather than compress all four names. */
+@media(min-width:561px){#project-bar{flex:0 0 auto;max-width:min(640px,100%)}}

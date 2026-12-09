@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#101316" />
+    <title>bopOS style sheet</title>
+    <script src="/js/theme.js"></script>
+    <link rel="stylesheet" href="/css/style.css" />
+    <link rel="stylesheet" href="/css/control-panel.css" />
+    <link rel="stylesheet" href="/css/performance.css" />
+    <link rel="stylesheet" href="/css/foundations.css" />
+    <link rel="stylesheet" href="/css/fold.css" />
+    <link rel="stylesheet" href="/css/tip.css" />
+    <script src="/js/fold.js"></script>
+    <script src="/js/tip.js"></script>
+    <style>
+      /* Page furniture for this sheet only. Everything shown inside a
+         specimen comes from the app's own stylesheets. */
+      .sg-page { max-width: 1100px; margin: 0 auto; padding: 16px; }
+      .sg-top { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+      .sg-top p { margin: 0; color: var(--dim); }
+      .sg-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 12px; align-items: start; }
+      .sg-grid > section { margin: 0; }
+      .sg-wide { grid-column: 1 / -1; }
+      .sg-note { margin: 0 0 12px; color: var(--dim); font-size: 13px; }
+      .sg-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
+      .sg-swatch { display: grid; gap: 4px; font-size: 12px; }
+      .sg-swatch i { height: 36px; border: 1px solid var(--line); border-radius: var(--radius-control); }
+      .sg-swatch code { color: var(--dim); font-size: 11px; }
+      .sg-pill { display: inline-block; padding: 2px 8px; border: 1px solid; border-radius: 999px; font-size: 11px; font-weight: 700; }
+      .sg-ok { background: var(--status-ok-bg); border-color: var(--status-ok-border); color: var(--status-ok-text); }
+      .sg-warn { background: var(--status-warn-bg); border-color: var(--status-warn-border); color: var(--status-warn-text); }
+      .sg-bad { background: var(--status-danger-bg); border-color: var(--status-danger-border); color: var(--status-danger-text); }
+      .sg-neutral { background: var(--status-neutral-bg); border-color: var(--status-neutral-border); color: var(--status-neutral-text); }
+      .sg-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+      .sg-shell { margin: 0 calc(-1 * var(--pad-panel)) 12px; border-block: 1px solid var(--line); }
+      .sg-shell header { height: auto; min-height: var(--header-h); flex-wrap: wrap; padding-block: 6px; }
+      .sg-shell .primary-tabs { position: static; }
+      .sg-facts { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+      .sg-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
+      .sg-bars i { width: 3px; background: var(--green); border-radius: 1px; }
+      .sg-bars i:nth-child(1) { height: 5px; } .sg-bars i:nth-child(2) { height: 8px; }
+      .sg-bars i:nth-child(3) { height: 11px; } .sg-bars i:nth-child(4) { height: 14px; background: var(--offline-mark); }
+    </style>
+  </head>
+  <body>
+    <div class="sg-page">
+      <div class="sg-top">
+        <h1 class="title-tab">bopOS style sheet</h1>
+        <p>The shared primitives, drawn by the app's own stylesheets.</p>
+        <label class="theme-control" style="margin-left: auto"
+          ><span>theme</span
+          ><select id="theme-select" aria-label="Theme">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select></label
+        >
+      </div>
+
+      <div class="sg-grid">
+        <section class="sg-wide">
+          <h2>Colour</h2>
+          <p class="sg-note">
+            Two surfaces: ground and card. The purple accent marks selection and the primary action. Amber marks a
+            warning and nothing else. Cyan means something is driving a value.
+          </p>
+          <div class="sg-swatches">
+            <div class="sg-swatch"><i style="background: var(--bg)"></i>Ground<code>--bg</code></div>
+            <div class="sg-swatch"><i style="background: var(--panel)"></i>Card<code>--panel</code></div>
+            <div class="sg-swatch"><i style="background: var(--surface-bar)"></i>Chrome bar<code>--surface-bar</code></div>
+            <div class="sg-swatch"><i style="background: var(--text)"></i>Text<code>--text</code></div>
+            <div class="sg-swatch"><i style="background: var(--dim)"></i>Dim text<code>--dim</code></div>
+            <div class="sg-swatch"><i style="background: var(--hairline)"></i>Hairline<code>--hairline</code></div>
+            <div class="sg-swatch"><i style="background: var(--accent)"></i>Accent<code>--accent</code></div>
+            <div class="sg-swatch"><i style="background: var(--accent-cyan)"></i>Modulation<code>--accent-cyan</code></div>
+            <div class="sg-swatch"><i style="background: var(--amber)"></i>Warning<code>--amber</code></div>
+            <div class="sg-swatch"><i style="background: var(--green)"></i>Healthy<code>--green</code></div>
+            <div class="sg-swatch"><i style="background: var(--red)"></i>Stop<code>--red</code></div>
+            <div class="sg-swatch"><i style="background: var(--sim)"></i>Simulation<code>--sim</code></div>
+          </div>
+          <h3>Status pills</h3>
+          <div class="sg-row">
+            <span class="sg-pill sg-ok">current</span>
+            <span class="sg-pill sg-warn">⚠ switching</span>
+            <span class="sg-pill sg-bad">engine stopped</span>
+            <span class="sg-pill sg-neutral">unknown</span>
+          </div>
+        </section>
+
+        <section>
+          <p class="title-tab">Tab title</p>
+          <p class="sg-note">The one name at the top of a tab or its main pane. <code>.title-tab</code></p>
+          <h2>Card title</h2>
+          <p class="sg-note">What a card holds. <code>h2</code>, <code>.title-card</code></p>
+          <h3>In-card label</h3>
+          <p class="sg-note">Names a group of rows inside a card. <code>h3</code>, <code>h4</code>, <code>.label-section</code></p>
+          <p style="margin: 0">Body text, 15 px. <span class="dim">Dim text for notes and units.</span></p>
+        </section>
+
+        <section>
+          <h2>Button ranks</h2>
+          <p class="sg-note">One primary per card at most. Danger sits apart. Labels render as written: dBm, Add to list.</p>
+          <div class="btn-row">
+            <button class="btn-primary">Identify</button>
+            <button>Reboot</button>
+            <button>Restart engine</button>
+            <button class="btn-quiet">Refresh report</button>
+            <button class="btn-danger">Shutdown</button>
+            <button class="btn-danger">Forget</button>
+          </div>
+          <h3>Disabled</h3>
+          <div class="btn-row">
+            <button class="btn-primary" disabled>Identify</button>
+            <button disabled>Reboot</button>
+            <button class="btn-quiet" disabled>Refresh report</button>
+            <button class="btn-danger" disabled>Shutdown</button>
+          </div>
+          <h3>Row-level actions are quiet</h3>
+          <ul class="card-rows">
+            <li class="sg-row"><span style="flex: 1">trig/play</span><button class="btn-quiet" aria-label="Remove trig/play" data-tip="Remove this event">✕</button></li>
+            <li class="sg-row"><span style="flex: 1">trig/stop</span><button class="btn-quiet" aria-label="Remove trig/stop" data-tip="Remove this event">✕</button></li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>Structure inside a card</h2>
+          <p class="sg-note">No boxes in boxes. A hairline parts sections, an indent shows children, rows share hairlines.</p>
+          <div class="card-section">
+            <h3>Section</h3>
+            <dl class="card-fact">
+              <dt>Sample rate</dt>
+              <dd>44.1 kHz</dd>
+              <dt>Buffer</dt>
+              <dd>512 × 2</dd>
+              <dd class="card-fact-note">A note under a value says what it means.</dd>
+            </dl>
+          </div>
+          <div class="card-section">
+            <h3>Section with children</h3>
+            <div>tilt</div>
+            <div class="card-indent">
+              <ul class="card-rows">
+                <li>start <span class="dim">· event</span></li>
+                <li>stop <span class="dim">· event</span></li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h2>Folds inside a card</h2>
+          <p class="sg-note">Closed, a fold keeps its one key fact in view. Open state persists per browser.</p>
+          <details class="fold" data-fold="styleguide.events" open>
+            <summary class="fold-head"
+              ><span class="fold-warn" hidden>⚠</span
+              ><span class="fold-title">Events</span><span class="fold-summary">8 events</span></summary
+            >
+            <div class="fold-body">
+              <ul class="card-rows">
+                <li>trig/play</li>
+                <li>trig/stop</li>
+              </ul>
+              <details class="fold" data-fold="styleguide.fields">
+                <summary class="fold-head"
+                  ><span class="fold-warn" hidden>⚠</span
+                  ><span class="fold-title">Fields</span><span class="fold-summary">5 fields</span></summary
+                >
+                <div class="fold-body"><span class="dim">A fold inside a fold reads one step quieter.</span></div>
+              </details>
+            </div>
+          </details>
+          <details class="fold" data-fold="styleguide.params">
+            <summary class="fold-head"
+              ><span class="fold-warn" hidden>⚠</span
+              ><span class="fold-title">Parameters</span><span class="fold-summary">9 parameters</span></summary
+            >
+            <div class="fold-body">Nine rows would sit here.</div>
+          </details>
+          <details class="fold" data-fold="styleguide.audio" data-fold-problem>
+            <summary class="fold-head"
+              ><span class="fold-warn" role="img" aria-label="warning">⚠</span
+              ><span class="fold-title">Audio</span><span class="fold-summary">engine stopped</span></summary
+            >
+            <div class="fold-body">A fold holding a problem shows the mark and opens itself.</div>
+          </details>
+          <details class="fold" data-fold="styleguide.report">
+            <summary class="fold-head"
+              ><span class="fold-warn" hidden>⚠</span
+              ><span class="fold-title">Report</span><span class="fold-summary">raw values from the device</span
+              ><span class="fold-actions"><button class="btn-quiet">Refresh report</button></span></summary
+            >
+            <div class="fold-body">A control in the header acts without folding.</div>
+          </details>
+        </section>
+
+        <div>
+          <details class="fold fold-card" data-fold="styleguide.wifi">
+            <summary class="fold-head"
+              ><span class="fold-warn" hidden>⚠</span
+              ><span class="fold-title">Fold as a card</span><span class="fold-summary">2 networks · all devices in sync</span></summary
+            >
+            <div class="fold-body">The whole card folds to its header.</div>
+          </details>
+          <details class="fold fold-card" data-fold="styleguide.wifi-problem" data-fold-problem>
+            <summary class="fold-head"
+              ><span class="fold-warn" role="img" aria-label="warning">⚠</span
+              ><span class="fold-title">Fold as a card</span><span class="fold-summary">1 device out of step</span></summary
+            >
+            <div class="fold-body">With a problem, it opens itself.</div>
+          </details>
+          <section>
+            <h2>Tooltips</h2>
+            <p class="sg-note">Every glyph, dot, badge and short value explains itself on hover, keyboard focus and tap.</p>
+            <div class="sg-facts">
+              <span class="dot online" tabindex="0" data-tip-target role="img" aria-label="Online" data-tip="Online: heard from in the last few seconds." aria-description="Online: heard from in the last few seconds."></span>
+              <span class="sg-bars" tabindex="0" data-tip-target role="img" aria-label="Signal: good" data-tip="Wi-Fi signal -58 dBm: good.&#10;Above -60 good, -60 to -75 marginal, below -75 poor." aria-description="Wi-Fi signal -58 dBm: good."><i></i><i></i><i></i><i></i></span>
+              <span class="sg-pill sg-warn" tabindex="0" data-tip-target data-tip="This device runs a different patch from the fleet patch." aria-description="This device runs a different patch from the fleet patch.">⚠ patch mismatch</span>
+              <span tabindex="0" data-tip-target data-tip="The device's Wi-Fi list matches the list on this dashboard." aria-description="The device's Wi-Fi list matches the list on this dashboard.">in sync</span>
+              <button data-tip="Flash this device's light so you can find it." aria-description="Flash this device's light so you can find it.">Identify</button>
+            </div>
+          </section>
+        </div>
+
+        <section class="sg-wide">
+          <h2>Shell</h2>
+          <p class="sg-note">
+            Tabs read as tabs: the selected one carries an accent underline. Remote is a link to another page. The
+            Performance switch is plain at rest; it still fills amber when on.
+          </p>
+          <div class="sg-shell">
+            <header>
+              <h1 class="app-brand">bopOS <small>1.0.0</small></h1>
+              <div class="execution-options" id="execution-target" role="group" aria-label="Execution target (specimen)">
+                <button aria-pressed="true">Live</button><button aria-pressed="false">Simulation</button
+                ><button aria-pressed="false">Patch Edit</button>
+              </div>
+              <div class="performance-control">
+                <button type="button" id="performance-toggle" role="switch" aria-checked="false">Performance</button>
+              </div>
+              <span class="app-header-spacer"></span>
+              <div class="app-health"><span>7 / 7 online</span><span id="ws-status" class="online">Connected</span></div>
+            </header>
+            <div class="primary-tabs">
+              <nav class="primary-tab-list" aria-label="Specimen tabs">
+                <button aria-selected="false">Show</button><button aria-selected="false">Control</button
+                ><button aria-selected="false">Seats</button><button aria-selected="true">Devices</button
+                ><button aria-selected="false">Patches</button><button aria-selected="false">Assets</button
+                ><button aria-selected="false">OSC</button><button aria-selected="false">Settings</button>
+              </nav>
+              <a href="#" class="view-link">Remote</a>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </body>
+</html>

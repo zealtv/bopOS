@@ -115,8 +115,24 @@
   color:var(--text);
   box-shadow:inset 0 0 0 1px var(--accent);
 }
+/* Fade the disabled face, rather than the whole subtree: the reason must
+   remain as legible as a muted label. These mixes preserve the old half-opacity
+   name, border and background against the card beneath the picker. */
 .target-chip.target-chip:disabled {
-  opacity:.5;
+  opacity:1;
+  color:color-mix(in srgb,var(--muted-strong) 50%,var(--panel));
+  border-color:color-mix(in srgb,var(--control-line) 50%,var(--panel));
+  background:color-mix(in srgb,var(--input) 50%,var(--panel));
+}
+.target-chip.target-chip.on:disabled {
+  color:color-mix(in srgb,var(--text) 50%,var(--panel));
+  border-color:color-mix(in srgb,var(--accent) 50%,var(--panel));
+  background:color-mix(in srgb,var(--selected) 50%,var(--panel));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,var(--panel));
+}
+.target-chip.target-chip:disabled small {
+  color:var(--dim);
+  font-size:inherit;
 }
 .target-chip-seat.target-chip-seat {
   min-width:var(--row-h);

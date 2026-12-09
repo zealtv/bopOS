@@ -167,8 +167,18 @@ profiles by SSID, including Imager's `netplan-wlan0-<ssid>` profiles, and leaves
 unrelated unmanaged profiles alone. Passphrases enter `nmcli` over stdin and
 are saved only in NetworkManager's root-only, mode 0600 profile store. The
 node sends its receipt before releasing the helper to load the saved profiles
-and disconnect any removed or disabled active profile. A country change uses
-`iw reg set` at that point and a root-owned cfg80211 modprobe setting for boot.
+and disconnect any removed or disabled active profile. When the list adopts the
+saved profile a device is connected through (an Imager network on its first
+push), the helper brings up the new profile and waits for NetworkManager to
+report it connected before deleting the old one; if it doesn't connect, the
+helper keeps the old profile and tries to reconnect with it (exit status 4). Until the
+device reports again, its Wi-Fi list shows **joining…**, then **kept old
+network** if it kept its old profile, or **no report** if it hasn't reported
+within 150 seconds. A helper that exits non-zero after the receipt leaves a
+`Wi-Fi helper exited <status>` line, with its reason, in the node's journal
+(`journalctl -u bopos -b`). The helper never reads
+or sets the Wi-Fi country: that belongs to the router and the driver (provision
+level 2 removes the cfg80211 modprobe setting that earlier releases wrote).
 `--status` only reads state and returns SSIDs and secret-presence flags.
 
 Provision Wi-Fi in the workshop on your own network. The Devices tab's
@@ -178,7 +188,7 @@ network, with a warning and confirmation before sending. At the venue, use
 only hidden, passphrase-protected show networks; normally disable the visible
 testing network before bump-in. Hidden SSIDs are not secret — WPA protection
 and network isolation provide the accepted trust boundary. Recovery is
-physical; there is no automatic rollback.
+physical; apart from that reconnect attempt, there is no automatic rollback.
 
 List order sets NetworkManager's autoconnect priority, which governs its choice
 at reconnect. It does not move a device off a working enabled network when a
@@ -385,7 +395,10 @@ transitive dependencies for macOS/Linux. Node sensor libraries and optional
 laptop adapters were resolved in scratch venvs because the working dashboard
 venv did not contain them. The laptop requirements use `piicodev`, which
 supplies the `PiicoDev_SSD1306` module; that module name is not a separate
-package requirement.
+package requirement. OSCQuery discovery adds `zeroconf` and its interface-enumeration
+dependency `ifaddr` (2026-12-06): 0.154.0 on Python 3.10+, 0.148.0 on Python 3.9,
+and ifaddr 0.2.0 on both. Both dashboard dependency sets were installed in fresh
+macOS venvs and the OSCQuery listener tests ran on Python 3.14 and 3.9.
 
 **Rig versions are unchecked.** These are software-tested Python pins, not a
 claim that Finn Jet or Ciro Toast currently runs them or that the sensor/audio

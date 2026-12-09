@@ -173,9 +173,9 @@ engine receives at launch. Composers meet this flow in
 
 ## Persistence and standalone running
 
-Nodes persist their assignment, group membership, and patch-requested state
-through a framework store, so a fleet configured over the network runs
-standalone after the router is switched off. The dashboard separately keeps
+Nodes persist their assignment, group membership, the last master they heard
+and patch-requested state through a framework store, so a fleet configured over
+the network runs standalone, at that level, after the router is switched off. The dashboard separately keeps
 its project state (`dashboard/projects/<project>/project.json`), host device
 registry (`dashboard/devices.json`), current selection (`dashboard/current-project`) and named venue
 snapshots, so re-rigging in a new room is load-and-adjust, not re-author.

@@ -29,13 +29,13 @@ function heartbeatBlip(uid) {
 // timed from the click, like heartbeatBlip, so a re-render mid-pulse keeps it.
 const identifySentAt = new Map();
 const IDENTIFY_PULSE_MS = 1200;
-function identifyDot(d, status) {
+function identifyDot(d, status, attrs = "") {
   const canIdentify = d.online && !d.virtual;
   const elapsed = performance.now() - (identifySentAt.get(d.uid) ?? -Infinity);
   const pulsing = elapsed < IDENTIFY_PULSE_MS;
   return `<i class="dot ${status}${canIdentify ? " identify-dot" : ""}${pulsing ? " identify-pulse" : ""}"${
     pulsing ? ` style="animation-delay:-${Math.round(elapsed)}ms"` : ""}${
-    canIdentify ? ` data-identify-uid="${esc(d.uid)}" title="Identify"` : ""}></i>`;
+    canIdentify ? ` data-identify-uid="${esc(d.uid)}"${attrs ? "" : ' title="Identify"'}` : ""}${attrs ? ` ${attrs}` : ""}></i>`;
 }
 function sendIdentify(uid) {
   identifySentAt.set(uid, performance.now());
@@ -175,7 +175,7 @@ function mergeDevice(device) {
   }
   render();
 }
-const PATCH_PROBLEM_ORDER = ["failed", "timeout", "mismatch", "missing", "stale", "stale_unverified", "switching", "unknown", "current"];
+const PATCH_PROBLEM_ORDER = ["failed", "timeout", "unanswered", "mismatch", "missing", "stale", "stale_unverified", "switching", "unknown", "current"];
 function sortDevices(devices, seats) {
   const name = (d) => String(Identity.primary(d, installation) || d.uid);
   const seatOf = new Map(seats.filter((seat) => seat.bound).map((seat) => [seat.bound, seat.id]));
@@ -246,7 +246,14 @@ function render() {
   window.WifiNetworks?.status();
   document.querySelectorAll(".seat-row").forEach((el) => {
     el.onclick = (event) => {
-      if (!event.target.closest("input")) selectSeat(Number(el.dataset.seatId));
+      if (!event.target.closest("input")) {
+        const id = Number(el.dataset.seatId);
+        selectSeat(id, "list");
+        if (event.detail === 2) Spatial.showOnMap(id);
+      }
+    };
+    el.ondblclick = event => {
+      if (!event.target.closest("input")) Spatial.showOnMap(Number(el.dataset.seatId));
     };
     const input = el.querySelector("[data-seat-name]");
     input.onchange = () => ws.send("update_seat", { id: Number(el.dataset.seatId), name: input.value });
@@ -329,6 +336,7 @@ const PATCH_BADGE_LABELS = {
   unset: "not set",
   unknown: "unknown / last seen",
   switching: "switching",
+  unanswered: "unanswered",
   timeout: "switch timed out",
   failed: "switch failed",
   missing: "missing",
@@ -340,6 +348,7 @@ const PATCH_BADGE_LABELS = {
 const PATCH_BADGE_ORDER = [
   "current",
   "switching",
+  "unanswered",
   "timeout",
   "failed",
   "missing",
@@ -357,14 +366,22 @@ function patchBadge(value) {
 function badgeTone(value) {
   return value && !["current", "unset"].includes(value) ? "patch-exception" : "";
 }
+// The summary's own words where the badge label would read oddly in a sentence.
+const SUMMARY_LABELS = { unknown: "unknown", offline: "offline" };
 function fleetPatchSummary() {
   const assigned = Object.values(installation.seats || {})
     .map(occupant)
     .filter(Boolean);
+  // An offline target has no patch state to report, so the summary names it
+  // "offline", as the Push targets list does, ahead of any badge it carries.
   const counts = new Map();
-  assigned.forEach((device) => counts.set(device.patch_badge || "unknown", (counts.get(device.patch_badge || "unknown") || 0) + 1));
-  const progress = PATCH_BADGE_ORDER.filter((badge) => counts.has(badge))
-    .map((badge) => `${counts.get(badge)} ${PATCH_BADGE_LABELS[badge]}`)
+  assigned.forEach((device) => {
+    const key = device.online ? device.patch_badge || "unknown" : "offline";
+    counts.set(key, (counts.get(key) || 0) + 1);
+  });
+  const progress = [...PATCH_BADGE_ORDER, "offline"]
+    .filter((key) => counts.has(key))
+    .map((key) => `${counts.get(key)} ${SUMMARY_LABELS[key] || PATCH_BADGE_LABELS[key]}`)
     .join(" · ");
   const targets = `${assigned.length} assigned target${assigned.length === 1 ? "" : "s"}`;
   return installation.fleet_patch?.name ? `${targets}${progress ? ` · ${progress}` : ""}` : `No fleet patch set`;
@@ -462,10 +479,6 @@ function renderHeader() {
   });
   $("#mute-all").classList.toggle("active", muted);
   $("#mute-all").textContent = muted ? "MUTED — UNMUTE" : "MUTE ALL";
-  // MUTE ALL lives in the Monitor dock's Globals panel, which is hidden while
-  // the dock is collapsed; the header flag keeps a muted fleet always visible.
-  const muteFlag = document.querySelector("[data-monitor-mute-flag]");
-  if (muteFlag) muteFlag.hidden = !muted;
   if (document.activeElement !== $("#master")) $("#master").value = master;
   $("#master-out").value = Math.round(master * 100) + "%";
   const editorMaster = $("#editor-master");
@@ -489,7 +502,9 @@ document.addEventListener("pointerup", () => {
 });
 
 function actionLabel(verb) {
-  return verb === "updatebopos" ? "Update bopOS" : verb.replaceAll("-", " ");
+  if (verb === "updatebopos") return "Update bopOS";
+  const words = verb.replaceAll("-", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 function fingerprintTail(value) {
   return typeof value === "string" && value ? `…${value.slice(-10)}` : null;
@@ -545,6 +560,7 @@ function report(r) {
     "patch",
     "git_rev",
     "release",
+    "provision",
     "uptime",
     "has_i2c",
     "has_wifi",
@@ -556,14 +572,19 @@ function report(r) {
     "mute_all",
     "output_enabled",
   ];
-  return `<dl>${keys.map((k) => `<dt>${k}</dt><dd>${k === "uptime" ? human(r[k]) : esc(r[k])}</dd>`).join("")}</dl>`;
+  const shown = (k) => k === "uptime" ? human(r[k])
+    : k === "provision" ? (r[k] ? `${esc(r[k].installed)} installed · ${esc(r[k].required)} required` : "—")
+    : esc(r[k]);
+  return `<dl>${keys.map((k) => `<dt>${k}</dt><dd>${shown(k)}</dd>`).join("")}</dl>`;
 }
 function human(seconds) {
   seconds = Number(seconds) || 0;
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m ${seconds % 60}s`;
 }
 function ago(epoch) {
-  const s = Math.max(0, Math.round(Date.now() / 1000 - Number(epoch)));
+  // `epoch` is a host timestamp, so measure it against host time (ws.js
+  // HostClock), not the browser's clock, which may differ from the host's.
+  const s = Math.max(0, Math.round((window.HostClock?.now() ?? Date.now()) / 1000 - Number(epoch)));
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
 }
 $("#mute-all").onclick = () => {
@@ -605,3 +626,15 @@ document.querySelectorAll("[data-all]").forEach(
 document
   .querySelectorAll("[data-execution-target]")
   .forEach((button) => (button.onclick = () => setExecutionTarget(button.dataset.executionTarget)));
+
+// The header can wrap without letting sticky tabs or viewport-height Control
+// columns cover it. This measures shell chrome only; card layout stays its own.
+const appHeader = document.querySelector("body > header");
+new ResizeObserver(() => {
+  const root = document.documentElement;
+  const style = getComputedStyle(appHeader);
+  const audioHeight = document.getElementById("global-controls").getBoundingClientRect().height;
+  root.style.setProperty("--app-header-height", `${appHeader.getBoundingClientRect().height}px`);
+  root.style.setProperty("--audio-pin", `${audioHeight + parseFloat(style.paddingTop)
+    + parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth)}px`);
+}).observe(appHeader);

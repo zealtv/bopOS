@@ -59,6 +59,18 @@ a while. A show fleet may stay on its release through a run while a test bench
 moves ahead. Releases must not assume every device is current:
 
 - A release within a major works alongside earlier releases of that major.
+  One exception was accepted on 2026-11-24 for v1.1.0: it drops the Wi-Fi
+  country from the status, so a v1.0.0 dashboard shows v1.1.0 devices as "no
+  Wi-Fi" and can't push them a list. Update the dashboard before or with the
+  devices.
+- **A `controls` manifest needs v1.1.0 nodes.** The v1.1.0 dashboard's changed
+  manifest saves write this form. A v1.0.0 node accepts it silently as having
+  no declared parameters: `/p/*` messages pass to the engine raw, without
+  fades, loops or LFOs, and static values are not kept for engine-ready replay.
+  Update every device before saving patches in the editor or pushing a
+  `controls` manifest. Legacy `params` / `events` manifests still load on
+  both releases. Avoid editing a `controls` manifest with a v1.0.0 dashboard:
+  it adds legacy arrays beside `controls`, making the file invalid on v1.1.0.
 - The dashboard may show that a device runs an older release. It must not press
   the operator to update a show.
 - A device stays on its release simply by not being updated: nothing updates

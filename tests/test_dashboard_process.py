@@ -44,8 +44,20 @@ class DashboardProcessTests(unittest.TestCase):
         self.assertIs(result, popen.return_value)
         self.assertEqual(command, original)
         popen.assert_called_once_with(original + ["--stream-port", "0", "--input-port", "0",
-                                                             "--sim-io-listen-port", "0"],
+                                                             "--oscquery-port", "0", "--sim-io-listen-port", "0",
+                                                             "--no-oscquery-mdns"],
                                       cwd="fixture", stdout=mock.sentinel.log)
+
+    def test_mdns_needs_an_explicit_test_instance_name(self):
+        command = ['python', 'dashboard/server.py', '--send-port', '41002']
+        with mock.patch('dashboard_process.subprocess.Popen') as popen:
+            launch_dashboard(command, oscquery_name='bopOS-test-unique')
+            passed = popen.call_args.args[0]
+            self.assertNotIn('--no-oscquery-mdns', passed)
+            self.assertEqual(passed[-2:], ['--oscquery-name', 'bopOS-test-unique'])
+            for invalid in ('bopOS', 'bopOS-test-'):
+                with self.assertRaises(ValueError):
+                    launch_dashboard(command, oscquery_name=invalid)
 
     def test_defaults_are_rejected_before_launch_even_with_duplicates(self):
         for option, default in {**LISTENER_DEFAULTS, "--send-port": 6660}.items():

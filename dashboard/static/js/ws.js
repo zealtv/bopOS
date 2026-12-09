@@ -2,10 +2,38 @@
   // Snapshots replay latest-per-type. Pre-handler events expire; unconsumed
   // streams are discarded. Subscriptions install their handlers first.
   const SNAPSHOT_TYPES = new Set([
-    "state", "distribution", "show", "show_warnings", "show_playback",
+    "state", "distribution", "show", "show_warnings", "show_playback", "observed_points",
   ]);
   const STREAM_TYPES = new Set(["osc_in", "osc_out", "sync", "heartbeat",
     "point_frame", "telemetry", "capture_counters", "clock_summary", "io_samples", "editor_io"]);
+  // The host's wall clock as this browser can best estimate it. Every `state`
+  // carries `host_now` (the host's time.time() when it was built). A sample's
+  // lag, browser clock minus host clock, is the browser's skew plus the
+  // message's transit and queueing time, so the smallest lag seen recently is
+  // the best skew estimate: transit only ever adds. Anything that compares a
+  // host timestamp such as a generator's `sent_at` with "now" must use
+  // HostClock.now(), never Date.now(), or a browser clock that disagrees with
+  // the host's runs the generator early, late or already finished.
+  const HostClock = (() => {
+    const WINDOW_MS = 120000;
+    const MAX_SAMPLES = 32;
+    let samples = [];
+    let skewMs = 0;
+    function observe(hostSeconds) {
+      const host = Number(hostSeconds) * 1000;
+      if (!Number.isFinite(host)) return;
+      const at = performance.now();
+      samples.push({at, lag: Date.now() - host});
+      samples = samples.filter(sample => at - sample.at <= WINDOW_MS).slice(-MAX_SAMPLES);
+      skewMs = Math.min(...samples.map(sample => sample.lag));
+    }
+    return Object.freeze({
+      observe,
+      now: () => Date.now() - skewMs,
+      skewMs: () => skewMs,
+    });
+  })();
+  window.HostClock = HostClock;
   class ReconnectingSocket {
     constructor(path) {
       this.path = path;
@@ -16,7 +44,7 @@
       this.pendingBytes = 0;
       this.pendingDropped = 0;
       this.pendingTimer = null;
-      this.capture = {directions: [], uids: [], include: [], exclude: [], classes: [],
+      this.capture = {directions: [], uids: [], include: [], exclude: [], classes: [], sources: [],
         map: false, clock: false};
       this.generation = 0;
       this.requestedCaptures = new Map();
@@ -41,6 +69,8 @@
       };
       this.socket.onmessage = event => {
         const message = JSON.parse(event.data);
+        // Sample at receipt: a replayed snapshot reaches late handlers long after.
+        if (message.type === "state") HostClock.observe(message.data?.host_now);
         this.emit(message.type, message.data);
       };
     }

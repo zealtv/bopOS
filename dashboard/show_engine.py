@@ -172,6 +172,8 @@ class ShowEngine:
             # collapses exact duplicates and lets "all" subsume the rest.
             for selector in selectors:
                 self.bridge.set_param(selector, name, args if args else [0])
+        elif address in {"/pt", "/pt/clear"}:
+            self.bridge.send(address, args, source="show")
         else:
             self.bridge.send(address, args)
 

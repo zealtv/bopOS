@@ -1,6 +1,6 @@
 (function () {
   const STORAGE_KEY = "bopos.monitor.v1";
-  const MONITOR_TABS = ["globals", "out", "in", "send", "reports", "system", "modules"];
+  const MONITOR_TABS = ["out", "in", "send", "reports", "system", "modules"];
   const CONSOLE_LIMIT = 500;
   const CONSOLE_VISIBLE = 200;
   const TRANSPORT_ERROR_LIMIT = 50;
@@ -50,8 +50,6 @@
     <div class="monitor-header">
       <strong class="monitor-title">Monitor</strong>
       <div class="monitor-tabs" role="tablist" aria-label="Monitor views">
-        <button type="button" role="tab" data-monitor-tab="globals"
-                aria-controls="monitor-panel-globals">Globals</button>
         <button type="button" role="tab" data-monitor-tab="out"
                 aria-controls="monitor-panel-out">Outgoing</button>
         <button type="button" role="tab" data-monitor-tab="in"
@@ -66,16 +64,12 @@
                 aria-controls="monitor-panel-modules">Modules</button>
       </div>
       <button type="button" class="monitor-popout" data-monitor-popout>Pop-out</button>
-      <button type="button" class="monitor-mute-flag danger" data-monitor-mute-flag
-              hidden>MUTED — UNMUTE</button>
       <button type="button" class="monitor-collapse" data-monitor-collapse
               aria-label="Expand Monitor"></button>
     </div>
     <div class="monitor-body">
       <div id="monitor-panel-modules" class="monitor-panel" role="tabpanel"
            data-monitor-panel="modules"></div>
-      <div id="monitor-panel-globals" class="monitor-panel" role="tabpanel"
-           data-monitor-panel="globals"></div>
       ${["out", "in"].map(kind => `
         <div id="monitor-panel-${kind}" class="monitor-panel" role="tabpanel"
              data-monitor-panel="${kind}" data-console="${kind}">
@@ -83,8 +77,17 @@
             <input data-console-filter type="text" autocomplete="off" spellcheck="false"
                    placeholder="Search retained lines: /p/* !/sync"
                    aria-label="${kind === "out" ? "Outgoing" : "Incoming"} retained lines search">
+            ${kind === "in" ? `<div class="monitor-source" role="group" aria-label="Source">
+              ${[["all", "All"], ["device", "Devices"], ["input", "Input"]].map(([value, label]) =>
+                `<button type="button" data-console-source="${value}" aria-pressed="${value === "all"}">${label}</button>`).join("")}
+            </div>` : ""}
             <button type="button" data-console-pause>Pause</button>
             <button type="button" data-console-clear>Clear</button>
+          </div>
+          <div class="monitor-classes" role="group" aria-label="Traffic classes shown">
+            ${["sync", "heartbeat", "points"].map(name => `<label class="monitor-class"><input type="checkbox"
+              data-capture-class="${name}">${{sync: "Sync", heartbeat: "Heartbeats", points: "Points"}[name]}<span
+              class="monitor-class-rate" data-class-rate="${name}"></span></label>`).join("")}
           </div>
           <details class="monitor-capture-filters">
             <summary>Capture filters</summary>
@@ -92,10 +95,6 @@
               <label>Address starts with <input data-capture-field="include" placeholder="/os/ /p/"></label>
               <label>Exclude addresses <input data-capture-field="exclude" placeholder="/os/report"></label>
               <label>Device UIDs <input data-capture-field="uids" placeholder="All devices"></label>
-              <div class="monitor-capture-classes">Include raw lines:
-                ${["sync", "heartbeat", "points"].map(name => `<label><input type="checkbox"
-                  data-capture-class="${name}">${{sync: "Sync", heartbeat: "Heartbeats", points: "Points"}[name]}</label>`).join("")}
-              </div>
               <small>Shared by both panes. Space-separated prefixes and exact UIDs. Excluded traffic never enters history.</small>
             </div>
           </details>
@@ -207,14 +206,6 @@
     [...monitor.querySelectorAll("[data-monitor-panel]")]
       .map(panel => [panel.dataset.monitorPanel, panel]));
   const monitorBody = monitor.querySelector(".monitor-body");
-  // The global controls are authored in index.html so dashboard.js binds them
-  // at parse time; the dock adopts the live nodes rather than rebuilding them.
-  const globalControls = document.getElementById("global-controls");
-  if (globalControls) {
-    globalControls.hidden = false;
-    panels.globals.append(globalControls);
-  }
-  const eventLeadInput = globalControls?.querySelector("#event-lead-ms") || null;
   monitorBody.replaceChildren();
 
   function createPane(name) {
@@ -252,10 +243,10 @@
 
   const consoles = {
     out: {entries: [], paused: false, filter: "", autoScroll: true, dirty: false, total: 0},
-    in: {entries: [], paused: false, filter: "", autoScroll: true, dirty: false, total: 0},
+    in: {entries: [], paused: false, filter: "", autoScroll: true, dirty: false, total: 0, source: "all"},
   };
   let consoleFlush = null;
-  const captureFilters = {include: [], exclude: [], uids: [], classes: []};
+  const captureFilters = {include: [], exclude: [], uids: [], classes: [], sources: []};
   let captureReady = false;
   let capturedDirections = [];
   let captureGeneration = -1;
@@ -403,11 +394,9 @@
       }
     }
     for (const kind of ["out", "in"]) {
-      const excluded = [["sync", "Sync"], ["heartbeat", "heartbeats"], ["points", "points"]]
-        .filter(([name]) => !captureFilters.classes.includes(name)).map(([, label]) => label);
       const summary = consolePanel(kind).querySelector("[data-capture-summary]");
-      summary.dataset.excluded = excluded.length ? `${excluded.join(", ")} excluded.` : "All traffic classes included.";
-      summary.textContent = consoles[kind].paused ? "Capture paused; no history is collected." : summary.dataset.excluded;
+      if (consoles[kind].paused) summary.textContent = "Capture paused; no history is collected.";
+      else if (summary.textContent.startsWith("Capture paused")) summary.textContent = "";
     }
   }
 
@@ -469,13 +458,55 @@
     }).filter(term => term.pattern.source !== "(?:)");
   }
 
-  function consoleLine(kind, entry) {
+  const SOURCE_WIDTH = 18;
+  // Floats arrive at full float32 width (5.480000019073486 for a sent 5.48);
+  // show six significant figures, as the dashboard rounds its own sends.
+  // Display only: nothing on the wire changes.
+  const displayValue = value => (typeof value === "number" && !Number.isInteger(value)
+    ? String(+value.toPrecision(6)) : String(value));
+  const escapeText = value => String(value).replace(/[&<>]/g, char => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[char]));
+
+  // Who sent an Incoming line: an outside app on the input port, a device by
+  // its name, or the bare address when nothing in the payload names a device.
+  function sourceLabel(entry) {
+    if (entry.origin === "input") return `input ${entry.source || ""}`;
+    const device = installation.devices?.[entry.uid];
+    if (!device) return entry.source || "";
+    return (device.virtual ? "sim " : "") + DeviceIdentity.primary(device, installation);
+  }
+
+  function outcomeText(outcome) {
+    if (!outcome) return "";
+    if (outcome.kind === "rejected") return `⚠ rejected: ${outcome.reason}`;
+    const sent = outcome.address ? `→ ${outcome.address}` : "";
+    const clamps = (outcome.clamps || []).map(clamp => `clamped ${clamp.replace(" clamped to ", " to ")}`).join(", ");
+    const note = outcome.note ? `⚠ ${outcome.note}` : "";
+    return [sent, clamps, note].filter(Boolean).join("  ·  ");
+  }
+
+  function consoleEntry(kind, entry) {
     const stamp = new Date(entry.ts * 1000).toLocaleTimeString("en-GB", {hour12: false})
       + "." + String(Math.floor((entry.ts % 1) * 1000)).padStart(3, "0");
-    const args = (entry.args || []).map(String).join(" ");
-    const peer = kind === "out" ? `-> ${entry.target || ""}` : `<- ${entry.source || ""}`;
+    const args = (entry.args || []).map(displayValue).join(" ");
     const omitted = entry.truncated ? `  [preview shortened: ${entry.omitted_bytes} bytes${entry.omitted_values ? `, ${entry.omitted_values} values` : ""} omitted]` : "";
-    return `${stamp}  ${entry.address}${args ? "  " + args : ""}  ${peer}${omitted}`;
+    const message = `${entry.address}${args ? "  " + args : ""}`;
+    if (kind === "out") {
+      const line = `${stamp}  ${message}  -> ${entry.target || ""}${omitted}`;
+      return {line, html: escapeText(line)};
+    }
+    let source = sourceLabel(entry);
+    if (source.length > SOURCE_WIDTH) source = source.slice(0, SOURCE_WIDTH - 1) + "…";
+    source = source.padEnd(SOURCE_WIDTH);
+    const origin = entry.origin === "input" ? "input" : "device";
+    const outcome = outcomeText(entry.outcome);
+    const indent = " ".repeat(stamp.length + 2 + SOURCE_WIDTH + 2);
+    return {
+      origin,
+      line: `${stamp}  ${source}  ${message}${omitted}${outcome ? "\n" + indent + outcome : ""}`,
+      html: `<span class="monitor-line-time">${stamp}</span>  <span class="monitor-line-source is-${origin}">${escapeText(source)}</span>  `
+        + `<span class="monitor-line-message">${escapeText(message + omitted)}</span>`
+        + (outcome ? `<span class="monitor-line-outcome${entry.outcome.kind === "rejected" || entry.outcome.note ? " is-rejected" : ""}">${escapeText(outcome)}</span>` : ""),
+    };
   }
 
   function consolePanel(kind) {
@@ -486,7 +517,10 @@
     const state = consoles[kind];
     const panel = consolePanel(kind);
     const log = panel.querySelector("[data-console-log]");
-    let lines = state.entries.map(entry => entry.line);
+    let lines = state.entries;
+    if (kind === "in" && state.source !== "all") {
+      lines = lines.filter(entry => !entry.origin || entry.origin === state.source);
+    }
     let terms;
     try {
       terms = filterTerms(state.filter);
@@ -494,14 +528,15 @@
       terms = [];
     }
     if (terms.length) {
-      lines = lines.filter(line => {
-        const lower = line.toLowerCase();
+      lines = lines.filter(entry => {
+        const lower = entry.line.toLowerCase();
         return terms.every(term =>
           term.negated ? !term.pattern.test(lower) : term.pattern.test(lower));
       });
     }
     const visibleLines = lines.slice(-CONSOLE_VISIBLE);
-    log.textContent = visibleLines.join("\n");
+    log.innerHTML = visibleLines.map(entry =>
+      `<div class="monitor-line">${entry.html || escapeText(entry.line)}</div>`).join("");
     if (state.autoScroll) log.scrollTop = log.scrollHeight;
     state.dirty = false;
   }
@@ -525,7 +560,7 @@
       state.pendingGap = 0;
     }
     state.total += 1;
-    state.entries.push({line: consoleLine(kind, data)});
+    state.entries.push(consoleEntry(kind, data));
     if (state.entries.length > CONSOLE_LIMIT) state.entries.shift();
     state.dirty = true;
     if (!state.paused) scheduleConsoleFlush();
@@ -558,11 +593,6 @@
   document.addEventListener("visibilitychange", updateCapture);
 
   monitor.addEventListener("click", event => {
-    if (event.target.closest("[data-monitor-mute-flag]")) {
-      // Reuse the one MUTE ALL handler rather than duplicating its semantics.
-      document.getElementById("mute-all")?.click();
-      return;
-    }
     const tab = event.target.closest("[data-monitor-tab]");
     if (tab) {
       setActive(tab.dataset.monitorTab, {expand: true});
@@ -585,6 +615,20 @@
     const panel = event.target.closest("[data-console]");
     if (!panel) return;
     const state = consoles[panel.dataset.console];
+    const source = event.target.closest("[data-console-source]");
+    if (source) {
+      state.source = source.dataset.consoleSource;
+      // The filter also narrows what the dashboard collects (Bob, 2026-12-04),
+      // so a busy fleet can't push input lines out of the history.
+      captureFilters.sources = {all: [], device: ["devices"], input: ["input"]}[state.source];
+      addConsoleNote("in", "Source filter changed; earlier history is unchanged.");
+      updateCapture();
+      for (const button of panel.querySelectorAll("[data-console-source]")) {
+        button.setAttribute("aria-pressed", button === source ? "true" : "false");
+      }
+      renderConsole(panel.dataset.console);
+      return;
+    }
     if (event.target.matches("[data-console-pause]")) {
       state.paused = !state.paused;
       event.target.textContent = state.paused ? "Resume" : "Pause";
@@ -667,14 +711,6 @@
     consoles[panel.dataset.console].autoScroll =
       log.scrollTop + log.clientHeight >= log.scrollHeight - 24;
   }, true);
-
-  if (eventLeadInput) {
-    eventLeadInput.addEventListener("change", () => {
-      const ms = Math.min(10000, Math.max(0, Math.trunc(Number(eventLeadInput.value) || 0)));
-      eventLeadInput.value = ms;
-      ws.send("set_event_lead", {ms});
-    });
-  }
 
   const sendForm = panels.send.querySelector("[data-monitor-send-form]");
   const sendLine = panels.send.querySelector("[data-monitor-send-line]");
@@ -829,9 +865,6 @@
       ? `fingerprint …${String(patch.fingerprint).slice(-8)}`
       : "no desired fingerprint");
     systemText("version", state?.host_version ? releaseShort(state.host_version) : "—");
-    if (eventLeadInput && document.activeElement !== eventLeadInput) {
-      eventLeadInput.value = Number(state?.event_lead_ms ?? 500);
-    }
   }
 
   function renderTransportErrors() {
@@ -982,6 +1015,11 @@
     for (const input of monitor.querySelectorAll("[data-capture-class]")) {
       input.checked = captureFilters.classes.includes(input.dataset.captureClass);
     }
+    const accepted = {"": "all", devices: "device", input: "input"}[captureFilters.sources.join("")] || "all";
+    consoles.in.source = accepted;
+    for (const button of monitor.querySelectorAll("[data-console-source]")) {
+      button.setAttribute("aria-pressed", button.dataset.consoleSource === accepted ? "true" : "false");
+    }
     capturedDirections = ws.capture.directions;
     for (const kind of ["out", "in"]) {
       const warning = consolePanel(kind).querySelector("[data-capture-loss]");
@@ -1004,7 +1042,12 @@
       if (status.rates && !state.paused) {
         const rates = status.rates[kind] || {};
         const summary = consolePanel(kind).querySelector("[data-capture-summary]");
-        summary.textContent = `${summary.dataset.excluded} Rates/s: sync ${(rates.sync || 0).toFixed(1)}, heartbeats ${(rates.heartbeat || 0).toFixed(1)}, points ${(rates.points || 0).toFixed(1)}. ${counts.filtered || 0} filtered · ${counts.unattributed || 0} unattributed`;
+        for (const name of ["sync", "heartbeat", "points"]) {
+          const rate = rates[name] || 0;
+          const chip = consolePanel(kind).querySelector(`[data-class-rate="${name}"]`);
+          chip.textContent = rate ? `${rate < 10 ? rate.toFixed(1) : Math.round(rate)}/s` : "";
+        }
+        summary.textContent = `${counts.filtered || 0} filtered · ${counts.unattributed || 0} unattributed`;
       }
     }
   });

@@ -437,7 +437,7 @@ class ShowPlaybackConsistencyTests(unittest.IsolatedAsyncioTestCase):
 class GroupNameInvariantTests(unittest.TestCase):
     def test_osc_target_grammar_is_enforced_by_create_and_rename(self):
         invalid = ["", "Front", " front", "front ", "two words", "café", "x/y",
-                   "x" * 33, "12", "g12", "all", "bop", "os", "io", "sync", "e", "p", None, 12]
+                   "x" * 33, "12", "g12", "all", "bop", "os", "io", "sync", "e", "p", "pt", "point", None, 12]
         with tempfile.TemporaryDirectory() as temporary:
             state = InstallationState(data_root(str(project_path(temporary))))
             group, error = state.create_group("spot_1-a")
@@ -453,15 +453,16 @@ class GroupNameInvariantTests(unittest.TestCase):
 
     def test_conversion_preserves_legal_names_and_reserves_suffixes(self):
         names = ["Front", "front", "front-2", "all", "bop", "os", "io", "sync", "e", "p",
-                 "123", "g12", "", "Two Words!", "a" * 40, "a" * 39 + "b", "café"]
+                 "pt", "point", "123", "g12", "", "Two Words!", "a" * 40, "a" * 39 + "b", "café"]
         groups = {str(i): {"id": i, "name": name} for i, name in enumerate(names)}
         adopted, changes = InstallationState.adopt_group_names(groups)
         converted = [group["name"] for group in adopted.values()]
         self.assertEqual(converted[:3], ["front-3", "front", "front-2"])
-        self.assertEqual(converted[3:14], ["group-all", "group-bop", "group-os", "group-io",
-                                         "group-sync", "group-e", "group-p", "group-123",
-                                         "group-g12", "group-12", "two_words_"])
-        self.assertEqual(converted[14:], ["a" * 32, "a" * 30 + "-2", "caf_"])
+        self.assertEqual(converted[3:16], ["group-all", "group-bop", "group-os", "group-io",
+                                         "group-sync", "group-e", "group-p", "group-pt",
+                                         "group-point", "group-123", "group-g12",
+                                         "group-14", "two_words_"])
+        self.assertEqual(converted[16:], ["a" * 32, "a" * 30 + "-2", "caf_"])
         self.assertEqual(len(set(converted)), len(names))
         self.assertTrue(all(InstallationState.valid_group_name(name) for name in converted))
         self.assertIsNotNone(InstallationState.clean_groups(adopted))

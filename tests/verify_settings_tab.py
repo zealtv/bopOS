@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The Settings tab on a real dashboard: read-only facts about the host.
+"""The Settings tab: host facts and the dashboard theme preference.
 
-The tab is last in the bar, after OSC. It opens from a click and from a
+The tab is last in the bar, after OSC. Its "Event lead" section holds the
+installation's event lead time (it left the Monitor's Globals tab). It opens from a click and from a
 `#settings` deep link, and its "Dashboard" section shows the release, build
 state, commits since the release, git hash, OSC contract version and project
 storage schema the server resolved. The host hash shows there and nowhere else
@@ -119,10 +120,55 @@ def main():
                       page.evaluate("location.hash") == "#settings")
                 check("only the Settings panel shows",
                       page.locator('[data-tab-panel]:not([hidden])').count() == 1)
-                check("the Dashboard section is titled and read-only",
+                check("the Dashboard description no longer claims the whole card is read-only",
+                      page.locator("#settings-dashboard-panel .section-head p").inner_text().strip()
+                      == "Facts about the dashboard host.")
+                check("the Dashboard section is titled and host facts stay read-only",
                       page.locator("#settings-dashboard-title").inner_text().strip().lower() == "dashboard"
-                      and page.locator("#tab-settings input, #tab-settings select, "
-                                       "#tab-settings textarea, #tab-settings button").count() == 0)
+                      and page.locator("#settings-dashboard-panel input, "
+                                       "#settings-dashboard-panel select:not(#theme-select), "
+                                       "#settings-dashboard-panel textarea, "
+                                       "#settings-dashboard-panel button").count() == 0)
+
+                # ---- event lead: one installation setting, its own section ---
+                check("Event lead has its own small section after Dashboard",
+                      page.locator("#settings-event-title").inner_text().strip().lower() == "event lead"
+                      and page.evaluate("""() => document.getElementById('settings-dashboard-panel')
+                        .nextElementSibling.id === 'settings-event-panel'"""))
+                check("the Event lead section holds exactly one control, labelled",
+                      page.locator("#settings-event-panel input, #settings-event-panel select, "
+                                   "#settings-event-panel textarea, #settings-event-panel button").count() == 1
+                      and page.locator('label[for="event-lead-ms"]').inner_text().strip()
+                      == "Event lead time")
+                check("event lead keeps its 0-10000 ms integer bounds",
+                      page.evaluate("""() => { const e = document.getElementById('event-lead-ms');
+                        return e.min === '0' && e.max === '10000' && e.dataset.integer === 'true'; }"""))
+                page.wait_for_function("() => installation.event_lead_ms === 500")
+                check("the field shows the installation's lead time",
+                      page.locator("#event-lead-ms").input_value() == "500")
+                page.locator("#event-lead-ms").fill("1250")
+                page.locator("#event-lead-ms").dispatch_event("change")
+                page.wait_for_function("() => installation.event_lead_ms === 1250")
+                page.reload()
+                page.wait_for_selector("#tab-settings:not([hidden])")
+                page.wait_for_function("() => document.getElementById('event-lead-ms').value === '1250'")
+                check("a changed event lead persists after a reload", True)
+                # A late snapshot never overwrites a value the operator is typing.
+                page.focus("#event-lead-ms")
+                page.fill("#event-lead-ms", "777")
+                page.evaluate("() => ws.handlers.state.forEach((h) => h({...installation}))")
+                check("a snapshot does not clobber a focused event lead field",
+                      page.locator("#event-lead-ms").input_value() == "777")
+                page.fill("#event-lead-ms", "1250")
+                page.locator("#event-lead-ms").blur()
+                for width in (1440, 390):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    check(f"event lead row stays inside the page at {width}px",
+                          page.evaluate("""() => { const r = document.getElementById('event-lead-ms')
+                            .getBoundingClientRect();
+                            return r.left >= 0 && r.right <= innerWidth && r.height >= 24
+                              && document.documentElement.scrollWidth <= innerWidth; }"""))
+                page.set_viewport_size({"width": 1440, "height": 1000})
 
                 # ---- the real host's facts ---------------------------------
                 page.wait_for_function(
@@ -138,6 +184,37 @@ def main():
                       fact("schema") == str(dashboard_state.SCHEMA), fact("schema"))
                 check("the hash looks like a short git hash",
                       identity["git_hash"] is None or re.fullmatch(r"[0-9a-f]{7}", fact("hash")))
+
+                # Theme is the existing preference control, now a Dashboard fact row.
+                check("Settings owns the single theme picker",
+                      page.locator("#settings-dashboard-panel .settings-fact #theme-select").count() == 1
+                      and page.locator("header #theme-select").count() == 0)
+                check("the theme label matches the fact-row label case",
+                      page.locator('label[for="theme-select"]').inner_text() == "Theme")
+                for width in (1440, 390):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    check(f"theme row matches neighbouring fact height at {width}px",
+                          page.evaluate("""() => {
+                            const row = document.getElementById('theme-select').closest('.settings-fact');
+                            return Math.abs(row.getBoundingClientRect().height
+                              - row.nextElementSibling.getBoundingClientRect().height) < .1;
+                          }"""))
+                check("phone theme control clears its label",
+                      page.evaluate("""() => {
+                        const label = document.querySelector('label[for="theme-select"]').getBoundingClientRect();
+                        const select = document.getElementById('theme-select').getBoundingClientRect();
+                        return label.bottom <= select.top;
+                      }"""))
+                page.set_viewport_size({"width": 1440, "height": 1000})
+                for preference in ("light", "dark", "system"):
+                    page.select_option("#theme-select", preference)
+                    check(f"Settings applies {preference} theme preference",
+                          page.evaluate("document.documentElement.dataset.themePreference") == preference)
+                    page.reload()
+                    page.wait_for_selector("#tab-settings:not([hidden])")
+                    check(f"{preference} theme preference survives a reload",
+                          page.locator("#theme-select").input_value() == preference
+                          and page.evaluate("document.documentElement.dataset.themePreference") == preference)
 
                 # ---- the hash lives here, not in the Monitor dock ----------
                 page.click('[data-monitor-tab="system"]')

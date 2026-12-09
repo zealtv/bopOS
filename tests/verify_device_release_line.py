@@ -150,6 +150,10 @@ def main():
                 page.set_default_timeout(12000)
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
+                # These journeys inspect content using saved open-fold preferences.
+                page.add_init_script("""for (const name of ['identity', 'patch', 'report']) {
+                    localStorage.setItem('bopos-fold:device.' + name, '1');
+                }""")
                 page.goto(base_url)
                 page.wait_for_selector("#ws-status.online")
                 page.wait_for_function(
@@ -162,20 +166,11 @@ def main():
                         "uid => installation.devices[uid]?.report?.git_rev", arg=uid)
                     row = page.locator(
                         f'#device-roster .device-row[data-uid="{uid}"]')
-                    mark = row.locator(".bopos-version")
-                    check(f"{uid[-2:]} roster shows {shown!r}",
-                          mark.inner_text() == shown, mark.inner_text())
-                    check(f"{uid[-2:]} roster hover title is {title!r}",
-                          mark.get_attribute("title") == title,
-                          repr(mark.get_attribute("title")))
-                    check(f"{uid[-2:]} roster marks a missing release set apart",
-                          ("unreported" in (mark.get_attribute("class") or ""))
-                          == reported, repr(mark.get_attribute("class")))
-                    if not reported:
-                        check(f"{uid[-2:]} roster row shows no hash",
-                              HASH not in row.inner_text().lower()
-                              and "abc1234" not in row.inner_text().lower(),
-                              row.inner_text())
+                    check(f"{uid[-2:]} roster tooltip retains the full release and hash",
+                          title in row.get_attribute("data-tip"), row.get_attribute("data-tip"))
+                    check(f"{uid[-2:]} resting row demotes version and hash",
+                          row.locator(".bopos-version").count() == 0
+                          and HASH not in row.inner_text().lower(), row.inner_text())
                     page.click(f'#device-roster .device-row[data-uid="{uid}"]')
                     page.wait_for_selector("#patch-diagnostics .bopos-version")
                     mark = page.locator("#patch-diagnostics .bopos-version")

@@ -419,13 +419,13 @@ KIND_SHAPE_JS = """
     rowHeight: Math.round(row("steps").getBoundingClientRect().height),
     eventFields: JSON.parse(event.dataset.eventFields).length,
     eventBoxes: boxes.map(box => box.value),
-    // The name hugs the last box; only the gap separates them.
+    // The name hugs the fire button at the right edge.
     eventNameGap: Math.round(
-      event.querySelector(":scope > .live-param-name").getBoundingClientRect().left
-      - boxes[boxes.length - 1].getBoundingClientRect().right),
+      event.querySelector(".live-event-send").getBoundingClientRect().left
+      - event.querySelector(":scope > .live-param-name").getBoundingClientRect().right),
     eventButtons: [...event.querySelectorAll("button")].map(
       button => [button.textContent.trim(), button.disabled]),
-    // Left to right: fire, the element boxes, then the name. The `sync`
+    // Left to right: the element boxes, name, then fire. The `sync`
     // toggle this once pinned is gone -- superseded by `4-cue-retirement`
     // (Bob, 2026-07-27: every event forward-syncs, so a per-row choice
     // cannot exist; global lead 0 is the only sync-off).
@@ -434,7 +434,8 @@ KIND_SHAPE_JS = """
       const send = event.querySelector(".live-event-send");
       const name = event.querySelector(":scope > .live-param-name");
       return {
-        ordered: x(send) < x(boxes[0]) && x(boxes[0]) < x(name),
+        ordered: x(boxes[0]) < x(name) && x(name) < x(send),
+        rightAligned: Math.abs(send.getBoundingClientRect().right - event.getBoundingClientRect().right) < 1,
         noSyncToggle: !event.querySelector(".live-event-sync"),
       };
     })(),
@@ -495,9 +496,66 @@ PULSE_JS = """
       ink: box ? getComputedStyle(box).color : null,
     };
   };
-  return {lfo: read("density"), fade: read("steps"),
+  const reading = {lfo: read("density"), fade: read("steps"),
           toggle: read("gate"), enumeration: read("mode"),
           manual: read("filter/cutoff")};
+
+  // bug-3-free-lfo-estimate: a free LFO has no knowable position either (each
+  // device draws its own phase), so it pulses like sample-and-hold and drift,
+  // and a pulsing numeric row paints no fill and no position line: both would
+  // sit at the last stored scalar, a stale value.
+  installation.automation = {
+    [String(seat.id)]: {
+      density: {args: ["lfo", "sine", 0.1, 0.9, "4s", "free"], kind: "lfo",
+                shape: "sine", free: true, sent_at: now},
+      steps: {args: ["lfo", "sh", 0, 8, "2s", "free"], kind: "lfo",
+              shape: "sh", free: true, sent_at: now},
+      cutoff: null,
+    },
+  };
+  probe.refreshAnchors(installation);
+  const freeHost = document.createElement("div");
+  freeHost.id = "pulse-probe-free";
+  freeHost.innerHTML = probe.tree("seat", seat.id, [seat], declarations, false);
+  document.querySelector(".live-card").appendChild(freeHost);
+  probe.bind(freeHost);
+  const readFree = (path, from = freeHost) => {
+    const row = from.querySelector(`.live-param[data-param-path="${path}"]`);
+    const wrap = row.querySelector(".live-param-range-wrap");
+    const box = row.querySelector("output.live-param-value");
+    return {
+      automated: row.classList.contains("automated"),
+      pulsing: row.classList.contains("auto-pulse"),
+      marker: !!row.querySelector(".live-param-marker"),
+      animation: getComputedStyle(wrap).animationName,
+      dots: box.dataset.dots === "true",
+      fill: getComputedStyle(wrap.querySelector(".live-param-fill")).display,
+      line: getComputedStyle(wrap, "::after").display,
+      label: row.querySelector("input[type=range]").getAttribute("aria-label"),
+    };
+  };
+  reading.free = readFree("density");
+  reading.freeSh = readFree("steps");
+  reading.manualFill = readFree("filter/cutoff");
+
+  // An aggregate whose first member fades from a known origin and whose
+  // second fades from an unknown one: the entries share their args, not their
+  // origin, so any member fading from unknown makes the card pulse.
+  const [first, second] = Object.values(installation.seats);
+  const fade = extra => ({args: [0.9, "600s"], kind: "fade", shape: null,
+                          free: false, sent_at: now, ...extra});
+  installation.automation = {
+    [String(first.id)]: {density: fade({from: 0.2})},
+    [String(second.id)]: {density: fade({from: null, from_unknown: true})},
+  };
+  probe.refreshAnchors(installation);
+  const aggregateHost = document.createElement("div");
+  aggregateHost.id = "pulse-probe-aggregate";
+  aggregateHost.innerHTML = probe.tree("all", null, [first, second], declarations, false);
+  document.querySelector(".live-card").appendChild(aggregateHost);
+  probe.bind(aggregateHost);
+  reading.aggregateFade = readFree("density", aggregateHost);
+  return reading;
 }
 """
 
@@ -526,7 +584,7 @@ ENUM_SEND_JS = """
 
 
 # The hierarchy accordion (design-language §9): a `<details>` whose `<summary>`
-# is the `▸ name` / `▾ name` disclosure row, children indented 12px. The
+# is the `▸ name` / `▾ name` disclosure row, children aligned at the card edge. The
 # disclosure glyph is a `::before`, so it is invisible to textContent and has
 # to be read off the computed style.
 ACCORDION_SHAPE_JS = """
@@ -564,10 +622,13 @@ DRAWER_SETUP = """() => {
   window.sent = [];
   window.installation = {live_controls: {declarations: [{
     identity: "gain", name: "gain", kind: "float", min: 0, max: 1, default: 0}]}};
-  window.surface = ControlSurface.create({
-    getState: () => installation, send: () => {}, setInteracting: () => {},
-    sendAutomation: payload => sent.push(payload),
-  });
+  window.newSurface = () => {
+    window.surface = ControlSurface.create({
+      getState: () => installation, send: () => {}, setInteracting: () => {},
+      sendAutomation: payload => sent.push(payload),
+    });
+  };
+  newSurface();
   window.drawerMarkup = (seat, kind) => ParamGenerator.drawer(
     installation.live_controls.declarations[0],
     ParamGenerator.blank(installation.live_controls.declarations[0], kind),
@@ -635,8 +696,12 @@ def drawer_pass(browser):
     check("Remove itself refuses to take the last segment",
           page.evaluate("() => drawerState(0).rows") == 1)
 
-    # Delegation reaches controls a kind switch writes in after binding.
+    # Delegation reaches controls a kind switch writes in after binding. The
+    # last scenario left an incomplete loop unsent for this key, and a fresh
+    # drawer for the same key would show it again (that is the point of
+    # holding it), so this scenario starts on a new surface.
     page.evaluate("""() => {
+      newSurface();
       root.innerHTML = drawerMarkup(0, "lfo");
       surface.bind(root);
     }""")
@@ -944,10 +1009,11 @@ def main():
                 check("the event row is live with a single fire button",
                       kinds["eventButtons"] == [["fire", False]],
                       repr(kinds["eventButtons"]))
-                check("the event row reads fire · elements · name",
+                check("the event row reads fields · name · fire at the right",
                       kinds["eventLayout"]["ordered"]
                       and kinds["eventLayout"]["noSyncToggle"]
-                      # Hugging its last box, not floating in a fixed column.
+                      and kinds["eventLayout"]["rightAligned"]
+                      # The name stays beside fire.
                       and kinds["eventNameGap"] <= 8,
                       repr([kinds["eventLayout"], kinds["eventNameGap"]]))
 
@@ -970,6 +1036,34 @@ def main():
                       and not pulse["fade"]["dots"]
                       and not pulse["fade"]["pulsing"],
                       repr(pulse["fade"]))
+                check("a free LFO pulses with no marker, like sample-and-hold "
+                      "(bug-3: it used to animate the dashboard's guess)",
+                      pulse["free"]["automated"]
+                      and pulse["free"]["pulsing"]
+                      and not pulse["free"]["marker"]
+                      and pulse["free"]["animation"] == "live-param-pulse"
+                      and pulse["free"]["dots"]
+                      and pulse["freeSh"]["pulsing"]
+                      and not pulse["freeSh"]["marker"],
+                      repr([pulse["free"], pulse["freeSh"]]))
+                check("a pulsing numeric row shows no fill and no position "
+                      "line, where a manual row still does",
+                      pulse["free"]["fill"] == "none"
+                      and pulse["free"]["line"] == "none"
+                      and pulse["freeSh"]["fill"] == "none"
+                      and pulse["freeSh"]["line"] == "none"
+                      and pulse["manualFill"]["fill"] != "none",
+                      repr([pulse["free"], pulse["freeSh"],
+                            pulse["manualFill"]]))
+                check("an aggregate with any member fading from unknown pulses",
+                      pulse["aggregateFade"]["pulsing"]
+                      and pulse["aggregateFade"]["dots"]
+                      and pulse["aggregateFade"]["fill"] == "none",
+                      repr(pulse["aggregateFade"]))
+                check("a free LFO's accessible name says it is free",
+                      pulse["free"]["label"]
+                      == "density, automated, free sine LFO",
+                      repr(pulse["free"]["label"]))
                 check("a generator-driven toggle pulses instead of flashing "
                       "a value",
                       pulse["toggle"]["automated"]
@@ -1017,8 +1111,8 @@ def main():
                       shape["tag"] == "DETAILS" and shape["open"]
                       and shape["summary"] == "filter"
                       and shape["kids"], repr(shape))
-                check("the accordion's children indent 12px",
-                      shape["indent"] == "12px", repr(shape["indent"]))
+                check("the accordion's children keep the card edge",
+                      shape["indent"] == "0px", repr(shape["indent"]))
                 check("an open branch shows the ▾ disclosure glyph",
                       shape["marker"] == "▾", repr(shape["marker"]))
 

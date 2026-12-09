@@ -3,6 +3,7 @@ from project_fixture import project_path, data_root
 
 import copy
 import asyncio
+import json
 import sys
 import tempfile
 import time
@@ -262,6 +263,196 @@ class LiveParameterTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     node.close()
 
+
+    # --- bug-3-free-lfo-estimate: a free LFO's held value is unknown --------
+
+    FREE_SINE = ["lfo", "sine", 0.0, 1.0, "20s", "free"]
+    SYNC_SINE = ["lfo", "sine", 0.0, 1.0, "20s"]
+
+    def run_generator(self, args, sent_at=100.0, seats=None):
+        seats = seats or [self.state.seats["1"]]
+        # A synchronised LFO records the leader's phase at send time; pin it
+        # so the estimate is a fixed number.
+        with mock.patch("osc_bridge.time.monotonic_ns", return_value=0):
+            self.osc.record_param_for(
+                seats, "gain", args, sent_at=sent_at,
+                persist=False, broadcast=False)
+
+    def stop(self, now=105.0, seats=None):
+        seats = seats or [self.state.seats["1"]]
+        declaration = self.dashboard.live_param_declaration("gain", "alpha")
+        return self.dashboard.store_stopped_automation(seats, declaration, now=now)
+
+    def test_stop_of_a_free_lfo_stores_unknown_not_an_estimate(self):
+        seat = self.state.seats["1"]
+        seat["params"]["gain"] = 0.2
+        self.run_generator(self.FREE_SINE)
+
+        self.assertTrue(self.stop())
+
+        self.assertIn("gain", seat["params"])
+        self.assertIsNone(seat["params"]["gain"])
+        self.assertIs(live_params.is_unknown(seat, "gain"), True)
+        self.assertIn("gain", self.state.devices["one"]["params"])
+        self.assertIsNone(self.state.devices["one"]["params"]["gain"])
+        self.assertEqual(self.saved, 1)
+
+    def test_stop_of_free_sample_and_hold_and_drift_stores_unknown(self):
+        for shape in ("sh", "drift"):
+            with self.subTest(shape=shape):
+                seat = self.state.seats["1"]
+                seat["params"]["gain"] = 0.2
+                self.run_generator(["lfo", shape, 0.0, 1.0, "2s", "free"])
+                self.stop()
+                self.assertIsNone(seat["params"]["gain"])
+                self.assertIn("gain", seat["params"])
+
+    def test_stop_of_a_synchronised_lfo_still_stores_the_estimate(self):
+        seat = self.state.seats["1"]
+        seat["params"]["gain"] = 0.2
+        self.run_generator(self.SYNC_SINE)
+
+        self.stop(now=110.0)
+
+        # Half a 20 s period into a 0-1 sine is its crest.
+        self.assertAlmostEqual(seat["params"]["gain"], 1.0, places=2)
+
+    def test_stop_of_a_fade_from_a_known_value_stores_the_estimate(self):
+        seat = self.state.seats["1"]
+        seat["params"]["gain"] = 0.0
+        self.run_generator([1.0, "10s"])
+        self.stop(now=105.0)
+        self.assertAlmostEqual(seat["params"]["gain"], 0.5, places=3)
+
+    def test_unknown_survives_the_project_file(self):
+        seat = self.state.seats["1"]
+        self.run_generator(self.FREE_SINE)
+        self.stop()
+        self.state.save()
+
+        document = json.loads(project_path(self.root).read_text())
+        stored = document["seats"]["1"]
+        # An explicit null in the file, not a missing key.
+        self.assertIn("gain", stored["params"])
+        self.assertIsNone(stored["params"]["gain"])
+        # And the loader keeps it: a seat read back from the file is still unknown.
+        loaded = self.state.clean_seat(stored)
+        self.assertIs(live_params.is_unknown(loaded, "gain"), True)
+
+    def stopped_free_lfo(self):
+        seat = self.state.seats["1"]
+        seat["params"]["gain"] = 0.2
+        self.run_generator(self.FREE_SINE)
+        self.stop()
+        self.assertTrue(live_params.is_unknown(seat, "gain"))
+        # The wire command: it also ends the dashboard's record of the
+        # generator, as it does in a running dashboard.
+        with mock.patch("osc_bridge.time.monotonic_ns", return_value=0):
+            self.osc.set_param_for([seat], 1, "gain", ["stop"])
+        self.assertTrue(live_params.is_unknown(seat, "gain"))
+        self.assertNotIn("gain", self.osc.automation.get("1", {}))
+        return seat
+
+    async def test_setting_the_parameter_clears_unknown(self):
+        seat = self.stopped_free_lfo()
+        self.dashboard.supervisor_lock = asyncio.Lock()
+        ws = mock.Mock(send_json=mock.AsyncMock())
+
+        await self.dashboard.handle_ws({"type": "set_live_param", "data": {
+            "scope": "seat", "id": 1, "name": "gain", "value": 0.7}}, ws)
+
+        self.assertEqual(seat["params"]["gain"], 0.7)
+        self.assertEqual(self.state.devices["one"]["params"]["gain"], 0.7)
+
+    def test_a_group_write_clears_unknown(self):
+        seat = self.stopped_free_lfo()
+        self.state.set_group_param(1, "gain", 0.4)
+        self.assertEqual(seat["params"]["gain"], 0.4)
+
+    def test_a_fade_destination_clears_unknown_and_the_fade_starts_unknown(self):
+        seat = self.stopped_free_lfo()
+
+        self.run_generator([1.0, "8s"], sent_at=200.0)
+
+        self.assertEqual(seat["params"]["gain"], 1.0)
+        entry = self.osc.automation["1"]["gain"]
+        self.assertIsNone(entry["from"])
+        self.assertIs(entry["from_unknown"], True)
+
+    def test_a_fade_over_a_running_free_lfo_starts_unknown(self):
+        seat = self.state.seats["1"]
+        seat["params"]["gain"] = 0.2
+        self.run_generator(self.FREE_SINE)
+
+        self.run_generator([1.0, "8s"], sent_at=105.0)
+
+        entry = self.osc.automation["1"]["gain"]
+        self.assertIsNone(entry["from"])
+        self.assertIs(entry["from_unknown"], True)
+
+    def test_a_fade_with_an_explicit_origin_is_known(self):
+        self.stopped_free_lfo()
+        self.run_generator([0.25, 1.0, "8s"], sent_at=200.0)
+        entry = self.osc.automation["1"]["gain"]
+        self.assertEqual(entry["from"], 0.25)
+        self.assertNotIn("from_unknown", entry)
+
+    def test_a_fade_from_a_known_value_is_not_marked_unknown(self):
+        self.state.seats["1"]["params"]["gain"] = 0.2
+        self.run_generator([1.0, "8s"], sent_at=200.0)
+        entry = self.osc.automation["1"]["gain"]
+        self.assertEqual(entry["from"], 0.2)
+        self.assertNotIn("from_unknown", entry)
+
+    def test_stopping_a_fade_from_unknown_stays_unknown_until_it_completes(self):
+        seat = self.stopped_free_lfo()
+        self.run_generator([1.0, "8s"], sent_at=200.0)
+
+        self.stop(now=204.0)
+        self.assertIsNone(seat["params"]["gain"])
+
+        # A fade that finished holds its destination, which every device holds.
+        self.run_generator([0.5, "8s"], sent_at=300.0)
+        self.stop(now=320.0)
+        self.assertEqual(seat["params"]["gain"], 0.5)
+
+    def test_a_new_generator_clears_unknown(self):
+        for args in (self.SYNC_SINE, self.FREE_SINE, ["loop", 0, "1s", 1, "1s"]):
+            with self.subTest(args=args):
+                seat = self.stopped_free_lfo()
+                self.run_generator(args, sent_at=200.0)
+                self.assertFalse(live_params.is_unknown(seat, "gain"))
+                self.assertNotIn("gain", seat["params"])
+                self.assertNotIn("gain", self.state.devices["one"]["params"])
+
+    def test_a_stopped_free_lfo_is_not_replayed_to_a_declaring_device(self):
+        seat = self.stopped_free_lfo()
+        seat["params"]["wobble"] = 0.3
+        device = self.state.devices["one"]
+        declarations = self.dashboard.live_control_declarations("alpha")
+        self.sent.clear()
+
+        self.osc._replay_declared_params(device, declarations, [], "127.0.0.1")
+
+        addresses = [address for address, _args in self.sent]
+        self.assertNotIn("/1/p/gain", addresses)
+        # Everything else is still caught up, master included.
+        self.assertIn("/1/p/wobble", addresses)
+        self.assertIn("/1/os/master", addresses)
+        # The marker is not turned into a default on the way past.
+        self.assertIsNone(seat["params"]["gain"])
+        self.assertIn("gain", seat["params"])
+
+    def test_replay_live_params_sends_nothing_for_unknown(self):
+        seat = self.stopped_free_lfo()
+        seat["params"]["wobble"] = 0.3
+        self.sent.clear()
+
+        self.dashboard.replay_live_params_for_seat(seat)
+
+        addresses = [address for address, _args in self.sent]
+        self.assertNotIn("/1/p/gain", addresses)
+        self.assertIn("/1/p/wobble", addresses)
 
     def test_stop_command_survives_argument_canonicalization(self):
         declaration = self.dashboard.live_param_declaration("gain", "alpha")

@@ -232,11 +232,13 @@ def main():
                 page.locator("[data-show-gen-toggle]").click()
                 mod_ink = page.locator("[data-show-gen-toggle]").evaluate(
                     "node => { const probe=document.createElement('i');"
-                    " probe.style.color='var(--mod)'; node.append(probe);"
+                    " probe.style.color='var(--mod-text)'; node.append(probe);"
                     " const value={color:getComputedStyle(node).color,"
                     " mod:getComputedStyle(probe).color,"
                     " automated:node.closest('.live-param').classList.contains('automated')};"
                     " probe.remove(); return value; }")
+                # `--mod-text` is the modulation ink for text and glyphs: `--mod`
+                # on dark, a darker cyan on light so the glyph reaches 4.5:1.
                 check("a closed authored generator keeps the modulation indicator cyan",
                       mod_ink["automated"] and mod_ink["color"] == mod_ink["mod"],
                       repr(mod_ink))

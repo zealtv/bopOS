@@ -1,5 +1,4 @@
-#wifi-panel{grid-column:1/-1;border:1px solid var(--line);border-radius:8px;padding:16px;background:var(--panel)}
-#wifi-panel .section-head{margin-bottom:12px}
+#wifi-panel{grid-column:1/-1;margin-bottom:0}
 #wifi-order-note{margin:0 0 8px;color:var(--dim);font-size:12px;line-height:1.5}
 #wifi-panel footer{display:flex;gap:8px;margin-top:12px;justify-content:space-between}
 #wifi-add{text-transform:none}
@@ -8,15 +7,9 @@
 .wifi-network label:has(input[type=password]),.wifi-network label:has(input[data-field=ssid]){display:grid;gap:4px}
 .wifi-network input:not([type=checkbox]){width:100%;min-width:0;box-sizing:border-box}
 .wifi-priority{display:flex;gap:4px}.wifi-priority button{padding:5px}
-#wifi-warning{display:block;white-space:pre-line;color:var(--amber);font-size:13px}
-.wifi-chip{color:var(--accent-cyan-soft);font-size:10px}
-.wifi-device-card{border-radius:6px;overflow:hidden}
-.wifi-device-card:hover,.wifi-device-card.selected{background:var(--hover)}
-.wifi-device-card.patch-exception{box-shadow:inset 3px 0 0 var(--amber);background:var(--warning-bg)}
-.wifi-device-card.patch-exception:hover,.wifi-device-card.patch-exception.selected{background:var(--warning-bg-hover)}
-.wifi-device-card>.device-row{box-shadow:none;background:transparent}
-.wifi-unmanaged{display:flex;gap:8px;align-items:center;padding:2px 12px 10px;font-size:12px;color:var(--dim)}
-.wifi-unmanaged button{font-size:10px;padding:3px 6px}
+#wifi-warning{display:block;white-space:pre-line;color:var(--amber-text);font-size:13px}
+.wifi-unmanaged{display:flex;gap:8px;align-items:center;margin-top:12px;font-size:12px;color:var(--dim)}
+.wifi-unmanaged span{min-width:0;overflow-wrap:anywhere}
 #wifi-confirm{max-width:480px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--text);padding:24px}
 #wifi-confirm p{color:var(--accent-warm);line-height:1.6;margin:0 0 20px}
 #wifi-confirm form{display:flex;justify-content:flex-end;gap:12px}

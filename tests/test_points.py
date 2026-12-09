@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
 import points
+from observed_points import ObservedPoints
 from osc_bridge import OSCBridge
 
 
@@ -46,6 +47,7 @@ class PointLoopTests(unittest.IsolatedAsyncioTestCase):
         bridge = OSCBridge.__new__(OSCBridge)
         bridge.state = types.SimpleNamespace(data={"points": {0: point}})
         bridge._points_started = 0.0
+        bridge.observed_points = ObservedPoints()
         frames, browser_frames = [], []
         bridge.send = lambda address, args: frames.append(args)
         bridge.broadcast = lambda kind, payload: browser_frames.append(payload)

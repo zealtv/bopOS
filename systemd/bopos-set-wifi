@@ -1,23 +1,53 @@
 #!/usr/bin/python3
-"""Root Wi-Fi helper: save profiles, print receipt, then load on stdin ack."""
+"""Root Wi-Fi helper: save profiles, print receipt, then load on stdin ack.
+
+It never reads or sets the regulatory domain: that belongs to the router and the
+driver, and whatever the kernel shows (a code, 98, 99 or 00) cannot fail a status.
+
+Exit status: 0 applied; 1 failed; 2 invalid; 3 unavailable (no receipt-level
+change); 4 handover failed: the owned replacement for the adopted live profile
+did not activate in time, so the old profile was kept and a restore of it was
+tried; 5 handed over, but the replacement was no longer active after the old
+profile was deleted (NetworkManager may still reconnect it on its own).
+"""
 import json
 import configparser
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 sys.path.insert(0, "/usr/local/lib/bopos")
 import wifi_config
 
 NMCLI = "/usr/bin/nmcli"
-IW = "/usr/sbin/iw"
 PROFILE_DIR = Path("/etc/NetworkManager/system-connections")
-COUNTRY_FILE = Path("/etc/modprobe.d/bopos-wifi-country.conf")
 MARKER = "bopos.wifi=1"
+# Association, WPA handshake and DHCP: Pis rejoined in 6-21 s after an access
+# point restart, so 40 s is about twice the slowest seen; restoring a profile
+# that was working gets 25 s. The node waits 120 s for this helper after the
+# receipt (wifi_config.ACTIVATION_WAIT_SECONDS). With every nmcli call at its
+# subprocess timeout, a failed handover and restore takes 105 s plus 10 s per
+# listed network (one `connection load` each), so that pessimistic bound holds
+# for a one-network list; a success takes 88 s plus 10 s per network, so up to
+# three. Loads take milliseconds in practice, so only a hung load gets the
+# helper killed, and then before any delete if the handover failed.
+ACTIVATE_SECONDS = 40
+RESTORE_SECONDS = 25
+SETTLE_SECONDS = 3
+HANDOVER_FAILED = 4
+REPLACEMENT_LOST = 5
+
+
+class HandoverFailed(Exception):
+    pass
+
+
+class ReplacementLost(Exception):
+    pass
 
 
 class Unavailable(Exception):
@@ -28,9 +58,9 @@ class Invalid(Exception):
     pass
 
 
-def run(argv, **kwargs):
+def run(argv, timeout, **kwargs):
     # No caller PATH, locale, shell, terminal or inherited secret-bearing env.
-    return subprocess.run(argv, capture_output=True, text=True, timeout=10,
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
                           env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"},
                           **kwargs)
 
@@ -75,15 +105,15 @@ def atomic_write(path, content):
 
 
 class NetworkManager:
-    def __init__(self, runner=run, profile_dir=PROFILE_DIR, country_file=COUNTRY_FILE):
+    def __init__(self, runner=run, profile_dir=PROFILE_DIR, clock=time.monotonic, sleep=time.sleep):
         self.runner = runner
         self.profile_dir = Path(profile_dir)
-        self.country_file = Path(country_file)
+        self.clock, self.sleep = clock, sleep
         self.pending = None
 
-    def command(self, *args, **kwargs):
+    def command(self, *args, wait=5, **kwargs):
         try:
-            result = self.runner([NMCLI, "--wait", "5", *args], **kwargs)
+            result = self.runner([NMCLI, "--wait", str(wait), *args], timeout=wait + 5, **kwargs)
         except FileNotFoundError:
             raise Unavailable() from None
         if result.returncode:
@@ -110,18 +140,6 @@ class NetworkManager:
         return (parser.get("connection", "uuid", fallback=None) == ident
                 and parser.get("user", "bopos.wifi", fallback=None) == "1")
 
-    def country(self):
-        try:
-            result = self.runner([IW, "reg", "get"])
-        except FileNotFoundError:
-            raise Unavailable() from None
-        if result.returncode:
-            raise RuntimeError("iw failed")
-        matches = re.findall(r"country ([A-Z]{2}):", result.stdout)
-        if not matches or matches[0] not in wifi_config.COUNTRIES:
-            raise Unavailable()
-        return matches[0]
-
     def snapshot(self):
         devices = [terse(line) for line in self.command(
             "-t", "-f", "DEVICE,TYPE,STATE", "device", "status").splitlines()]
@@ -129,7 +147,6 @@ class NetworkManager:
             raise ValueError("invalid nmcli output")
         if not any(row[1] == "wifi" and row[2] != "unmanaged" for row in devices):
             raise Unavailable()
-        country = self.country()
         profiles = []
         for line in self.command("-t", "-f", "UUID,TYPE,ACTIVE", "connection", "show").splitlines():
             ident, kind, active = terse(line)
@@ -156,23 +173,23 @@ class NetworkManager:
                                  enabled=enabled == "yes", priority=int(priority),
                                  secret=bool(secret and secret != "--"),
                                  owned=self.owns(ident), active=active == "yes"))
-        return country, profiles
+        return profiles
 
     @staticmethod
-    def public(country, profiles):
+    def public(profiles):
         owned = sorted((p for p in profiles if p["owned"]),
                        key=lambda p: (-p["priority"], p["uuid"]))
-        return {"managed": True, "country": country,
+        return {"managed": True,
                 "active": next((p["ssid"] for p in profiles if p["active"]), None),
                 "networks": [{key: p[key] for key in ("ssid", "hidden", "enabled", "secret")}
                              for p in owned],
                 "unmanaged": sorted({p["ssid"] for p in profiles if not p["owned"]})}
 
     def status(self):
-        return self.public(*self.snapshot())
+        return self.public(self.snapshot())
 
     def prepare(self, config):
-        country, profiles = self.snapshot()
+        profiles = self.snapshot()
         # Resolve every keep-secret before ANY write (including adoption).
         prepared, retained = [], set()
         for index, row in enumerate(config["networks"]):
@@ -213,36 +230,76 @@ class NetworkManager:
         # NM does not monitor keyfile edits. Save now, load only after receipt.
         for ident, content, _ in prepared:
             atomic_write(self.profile_dir / ("bopos-" + ident + ".nmconnection"), content)
-        self.pending = (prepared, removed, country, config["country"])
-        state = self.public(config["country"], [p for _, _, p in prepared])
+        self.pending = (prepared, removed)
+        state = self.public([p for _, _, p in prepared])
         state["active"] = next((p["ssid"] for p in profiles if p["active"]), None)
         state["unmanaged"] = sorted({p["ssid"] for p in profiles
                                      if not p["owned"] and p["ssid"] not in names})
         return state
 
+    def activated(self, ident):
+        for line in self.command("-t", "-f", "UUID,STATE", "connection", "show", "--active").splitlines():
+            fields = terse(line)
+            if len(fields) == 2 and fields == [ident, "activated"]:
+                return True
+        return False
+
+    def bring_up(self, ident, seconds):
+        """Explicitly activate one profile; True once NM reports it activated."""
+        deadline = self.clock() + seconds
+        try:
+            self.command("connection", "up", "uuid", ident, wait=seconds)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            pass  # NM's own verdict below decides; nmcli may give up first.
+        while True:
+            if self.activated(ident):
+                return True
+            if self.clock() >= deadline:
+                return False
+            self.sleep(1)
+
     def activate(self):
         if self.pending is None:
             return
-        prepared, removed, old_country, country = self.pending
-        if country != old_country:
-            atomic_write(self.country_file, "options cfg80211 ieee80211_regdom=" + country + "\n")
-            result = self.runner([IW, "reg", "set", country])
-            if result.returncode:
-                raise RuntimeError("iw failed")
+        prepared, removed = self.pending
         for ident, _, _ in prepared:
             self.command("connection", "load", str(self.profile_dir / ("bopos-" + ident + ".nmconnection")))
+        active = set()
+        for line in self.command("-t", "-f", "UUID,TYPE,ACTIVE", "connection", "show").splitlines():
+            ident, _, state = terse(line)
+            if state == "yes":
+                active.add(ident)
+        # An adopted profile carrying the live link hands over to its enabled
+        # owned replacement: bring that up and see it activated before the old
+        # one goes. No explicit down: activating on the same radio replaces it.
+        replacements = {p["ssid"]: ident for ident, _, p in prepared if p["enabled"]}
+        handovers = [(p["uuid"], replacements[p["ssid"]]) for p in removed
+                     if p["uuid"] in active and not p["owned"] and p["ssid"] in replacements]
+        for old, new in handovers:
+            if not self.bring_up(new, ACTIVATE_SECONDS):
+                # Keep the old profile and every other profile as it was.
+                restored = self.bring_up(old, RESTORE_SECONDS)
+                print("bopos-set-wifi: handover failed; old profile "
+                      + ("restored" if restored else "not restored"), file=sys.stderr)
+                self.pending = None
+                raise HandoverFailed()
+        handed = {old for old, _ in handovers}
         # Loading settings does not reapply them to a live connection. Explicitly
         # release only active removed/disabled profiles, never an unrelated link.
-        stop = {p["uuid"] for p in removed} | {p["uuid"] for _, _, p in prepared if not p["enabled"]}
-        for line in self.command("-t", "-f", "UUID,TYPE,ACTIVE", "connection", "show").splitlines():
-            ident, _, active = terse(line)
-            if ident in stop and active == "yes":
-                self.command("connection", "down", "uuid", ident)
+        stop = ({p["uuid"] for p in removed} - handed) | {p["uuid"] for _, _, p in prepared if not p["enabled"]}
+        for ident in sorted(stop & active):
+            self.command("connection", "down", "uuid", ident)
         # Only owned profiles or explicitly adopted SSIDs can reach deletion.
         for profile in removed:
             self.command("connection", "delete", "uuid", profile["uuid"])
         self.pending = None
-
+        # Deleting a netplan-backed profile regenerates backend files; check the
+        # replacement survived it.
+        for _, new in handovers:
+            self.sleep(SETTLE_SECONDS)
+            if not self.activated(new):
+                print("bopos-set-wifi: replacement inactive after delete", file=sys.stderr)
+                raise ReplacementLost()
 
 def backend_status(backend=None):
     try:
@@ -291,6 +348,10 @@ def main():
         sys.stdin.read(1)
         try:
             backend.activate()
+        except HandoverFailed:
+            return HANDOVER_FAILED
+        except ReplacementLost:
+            return REPLACEMENT_LOST
         except (OSError, ValueError, RuntimeError, Unavailable, subprocess.TimeoutExpired):
             return 1
     return code

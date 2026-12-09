@@ -181,7 +181,7 @@ class AuditionRig:
         _patch_dir, loaded = self._load_patch()
         self.param_declarations = {
             patch_manifest.qualify_param(declaration): declaration
-            for declaration in loaded.get("params", [])
+            for declaration in patch_manifest.params_of(loaded)
         }
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -806,17 +806,28 @@ class AuditionRig:
         for node in self.nodes:
             if node.param_generator is not None:
                 node.param_generator.close()
-        descendants = {}
+        # Snapshot once while engines still own their children. Per-process
+        # pgrep calls scale with the fleet and can consume the dashboard's
+        # entire five-second supervisor grace period before any TERM is sent.
+        parents = self._process_parents()
+        descendants = set()
         for node in self.nodes:
             if node.process is not None:
-                descendants[node.process.pid] = self._descendant_pids(node.process.pid)
+                descendants.update(self._descendant_pids(node.process.pid, parents))
         for node in self.nodes:
             process = node.process
             if process is not None and process.poll() is None:
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
                     pass
+        # GUI engines and watchdogs may start their own process groups. Signal
+        # the captured descendants now, rather than waiting for every parent.
+        for pid in descendants:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
         deadline = time.monotonic() + self.args.stop_timeout
         for node in self.nodes:
             process = node.process
@@ -828,53 +839,57 @@ class AuditionRig:
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
                     pass
                 process.wait()
-            # Pd's macOS GUI and watchdog may place themselves outside the
-            # engine's process group.  They are still this engine's known
-            # descendants, so reap that captured set without touching other
-            # Pd sessions the operator may have open.
-            for pid in descendants.get(process.pid, ()):
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            pending = set(descendants.get(process.pid, ()))
-            deadline = time.monotonic() + 1.0
-            while pending and time.monotonic() < deadline:
-                for pid in tuple(pending):
-                    try:
-                        os.kill(pid, 0)
-                    except ProcessLookupError:
-                        pending.discard(pid)
-                    except PermissionError:
-                        pending.discard(pid)
-                if pending:
-                    time.sleep(0.02)
-            for pid in pending:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        # One deadline for the whole fleet, including descendants. Zombies
+        # have already stopped; only their new parent can reap them.
+        pending = descendants
+        while pending:
+            snapshot = self._process_parents()
+            if not snapshot:
+                break       # a failed snapshot can't tell who is gone: go on to SIGKILL
+            pending.intersection_update(snapshot)
+            if not pending or time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        for pid in pending:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
         self.sock.close()
 
     @staticmethod
-    def _descendant_pids(pid):
+    def _process_parents():
+        """Map pid to parent pid for live processes; {} when `ps` fails.
+
+        A listing always holds at least `ps` itself, so {} means "can't tell".
+        Shutdown must go on without it."""
+        try:
+            result = subprocess.run(
+                ["ps", "-axo", "pid=,ppid=,stat="], check=True, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        parents = {}
+        for line in result.stdout.splitlines():
+            try:
+                pid, parent, state = line.split()
+                if not state.startswith("Z"):
+                    parents[int(pid)] = int(parent)
+            except ValueError:
+                continue
+        return parents
+
+    @staticmethod
+    def _descendant_pids(pid, parents):
+        children = {}
+        for child, parent in parents.items():
+            children.setdefault(parent, []).append(child)
         found, pending = set(), [pid]
         while pending:
-            parent = pending.pop()
-            try:
-                result = subprocess.run(
-                    ["pgrep", "-P", str(parent)], check=False, text=True,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            except OSError:
-                break
-            for value in result.stdout.split():
-                try:
-                    child = int(value)
-                except ValueError:
-                    continue
+            for child in children.get(pending.pop(), ()):
                 if child not in found:
                     found.add(child)
                     pending.append(child)

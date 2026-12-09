@@ -2,6 +2,7 @@
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
+import logging
 import math
 import re
 import socket
@@ -11,10 +12,11 @@ from urllib.parse import urlsplit
 import live_params
 from python import manifest as schema
 from python.groups import selector_matches
+from python import pointfield
 from python.paramgen import _duration
 from pythonosc.osc_packet import OscPacket
 
-RESERVED = {'os', 'io', 'sync', 'e', 'p'}
+RESERVED = schema.RESERVED_IDENTITY_SEGMENTS
 
 
 @dataclass
@@ -43,8 +45,10 @@ def translate(address, args, manifest, groups, now_ns, lead_ms):
 
 
 def _translate(address, args, manifest, groups, now_ns, lead_ms):
-    if address in {'/pt', '/point', '/pt/clear'}:
-        return Translation('points', address, args)
+    if address in {'/pt', '/point', '/pt/clear', '/point/clear'}:
+        # /point is accepted from outside apps (qtable); nodes only know /pt
+        # (Bob, 2026-12-04), so the fleet always gets the shorthand.
+        return Translation('points', '/pt/clear' if address.endswith('/clear') else '/pt', args)
     if address.startswith('/bop/'):
         command = address[5:]
         if command == 'master' and 1 <= len(args) <= 2:
@@ -81,7 +85,7 @@ def _translate(address, args, manifest, groups, now_ns, lead_ms):
     explicit = tail[0] if tail[0] in {'e', 'p'} else None
     identity = '/'.join(tail[1:] if explicit else tail)
     event = schema.declared_event(manifest, identity)
-    param = next((p for p in manifest.get('params', ())
+    param = next((p for p in schema.params_of(manifest)
                   if schema.qualify_param(p) == identity), None)
     if explicit is None and (tail[0] in RESERVED or bool(event) == bool(param)):
         raise ValueError('ambiguous or undeclared identity; use explicit /e/ or /p/')
@@ -126,10 +130,20 @@ COMMANDS = (
 )
 
 
+POINTS = (
+    {'address': '/point', 'args': '<n> <id x y r f>×n',
+     'note': 'every point in one frame; replaces the set'},
+    {'address': '/point', 'args': '<id> <x> <y> <r> <f>',
+     'note': 'one point; the others hold'},
+    {'address': '/point/clear', 'args': '<id>', 'note': 'removes one point'},
+)
+
+
 def _range(declaration):
     kind = declaration.get('kind')
     if kind == 'text':
-        return {}
+        # A text parameter has no range, but its default is a known value.
+        return {'default': declaration['default']} if isinstance(declaration.get('default'), str) else {}
     out = {key: declaration[key] for key in ('min', 'max', 'default')
            if declaration.get(key) is not None}
     if kind == 'enum':
@@ -145,23 +159,38 @@ def reference(manifest, groups):
     plane name.
     """
     manifest = manifest or {}
-    events, params = manifest.get('events', ()), manifest.get('params', ())
+    events, params = schema.events_of(manifest), schema.params_of(manifest)
     event_ids = {schema.qualify_param(item) for item in events}
     param_ids = {schema.qualify_param(item) for item in params}
 
     def short_ok(identity):
         return identity.split('/')[0] not in RESERVED and (identity in event_ids) != (identity in param_ids)
 
+    def entry(item):
+        identity = schema.qualify_param(item)
+        out = {'identity': identity, 'short_ok': short_ok(identity),
+               'path': list(item.get('path', ())), 'name': item['name']}
+        if isinstance(item.get('description'), str):
+            out['description'] = item['description']
+        return out
+
+    def typed(item):
+        return {'kind': item['kind'], 'tag': schema.param_wire_type(item), **_range(item)}
+
     return {
         'commands': list(COMMANDS),
+        'points': [dict(row) for row in POINTS],
         'events': [{
-            'identity': identity, 'short_ok': short_ok(identity),
-            'fields': [{'name': f['name'], 'kind': f['kind'], 'optional': bool(f.get('optional')),
-                        **_range(f)} for f in item.get('fields', ())],
-        } for item in events for identity in (schema.qualify_param(item),)],
-        'params': [{'identity': identity, 'short_ok': short_ok(identity), 'kind': item['kind'],
-                    **_range(item)}
-                   for item in params for identity in (schema.qualify_param(item),)],
+            **entry(item),
+            'fields': [{'name': f['name'], 'optional': bool(f.get('optional')), **typed(f),
+                        **({'description': f['description']} if isinstance(f.get('description'), str) else {})}
+                       for f in item.get('fields', ())],
+        } for item in events],
+        'params': [{**entry(item), **typed(item)} for item in params],
+        # The manifest's one order (design stitch 11): the OSC tab draws its
+        # address tree from this, looking each entry up in the lists above.
+        'order': [['e' if item.get('kind') == 'event' else 'p', schema.qualify_param(item)]
+                  for item in schema.controls_of(manifest)],
         'groups': [{'id': int(key), 'name': group.get('name') or ''}
                    for key, group in sorted(groups.items(), key=lambda pair: int(pair[0]))],
     }
@@ -199,6 +228,7 @@ class InputProtocol(asyncio.DatagramProtocol):
         try:
             packet = OscPacket(data)
         except Exception:
+            self.receiver.tap(addr[0], '', [], {'kind': 'rejected', 'reason': 'invalid OSC packet'})
             self.receiver.note(addr[0], '', 'invalid OSC packet', 'rejection')
             return
         # Sender timetags are deliberately ignored: the dashboard owns time.
@@ -264,6 +294,17 @@ class OSCInput:
                 'target': {'mode': app.supervisor_mode, 'patch': patch},
                 'reference': reference(self.active_manifest(), app.state.data.get('groups', {}))}
 
+    def tap(self, ip, address, args, outcome):
+        """Show the message in the Monitor's Incoming, with what was done with it."""
+        # Like the node tap, this never gates handling: a failure here must not
+        # turn a valid message into a rejection or drop it before forwarding.
+        try:
+            monitor = getattr(self.dashboard, 'monitor_transport', None)
+            if monitor is not None:
+                monitor.tap('in', address, args, ip, origin='input', outcome=outcome)
+        except Exception:
+            logging.getLogger(__name__).exception('Monitor tap failed for %s', address)
+
     def note(self, ip, address, reason, kind):
         self.recent.append({'time': time.time(), 'sender': ip, 'address': address,
                             'reason': reason, 'kind': kind})
@@ -316,8 +357,18 @@ class OSCInput:
         result, error = translate(address, args, manifest, app.state.data.get('groups', {}),
                                   time.monotonic_ns(), app.state.data.get('event_lead_ms', 500))
         if error:
+            self.tap(ip, address, args, {'kind': 'rejected', 'reason': error})
             self.note(ip, address, error, 'rejection')
             return
+        outcome = {'kind': 'clamped' if result.clamps else 'accepted'}
+        if result.clamps:
+            outcome['clamps'] = list(result.clamps)
+        if result.address != address:
+            outcome['address'] = result.address
+        if result.kind == 'points' and pointfield.parse_wire(
+                ['pt', 'clear'] if result.address == '/pt/clear' else ['pt'], result.args) is None:
+            outcome['note'] = 'not a point frame; sent on unchanged'
+        self.tap(ip, address, args, outcome)
         for reason in result.clamps:
             self.note(ip, address, reason, 'clamp')
         if result.kind == 'master':
@@ -332,9 +383,7 @@ class OSCInput:
             app.queue_broadcast('mute_all', {'value': result.args[0]})
             self.queue_state()
         else:
-            if result.kind == 'points':
-                app.osc.outside_points_until = time.monotonic() + 2
-            elif result.kind == 'param':
+            if result.kind == 'param':
                 if app.supervisor_mode == 'edit':
                     editor = app.editor_target()
                     seats = ([editor] if selector_matches(
@@ -342,12 +391,27 @@ class OSCInput:
                 else:
                     seats = app.osc._selector_seats(result.selector)
                 if len(result.args) == 1:
-                    declaration = next(p for p in manifest.get('params', ())
+                    declaration = next(p for p in schema.params_of(manifest)
                                        if schema.qualify_param(p) == result.identity)
                     value = live_params.canonicalize_value(declaration, result.args[0])
                     if value is not None:
                         app.osc._store_fade_destination(seats, result.identity, value)
+                    elif (result.args == ['stop']
+                          and schema.param_wire_type(declaration) in ('f', 'i')):
+                        # Stop freezes every device where it is. Record what the
+                        # dashboard knows of that value as the UI's Stop does, and
+                        # before record_param_for drops the automation it reads.
+                        try:
+                            app.store_stopped_automation(
+                                seats, dict(declaration, identity=result.identity))
+                        except (OSError, TypeError, ValueError):
+                            self.note(ip, address, 'Could not save the stopped parameter; '
+                                      'no command was sent.', 'rejection')
+                            return
                 app.osc.record_param_for(seats, result.identity, result.args)
                 app.state.save_debounced()
                 self.queue_state()
-            app.osc.send(result.address, result.args)
+            if result.kind == 'points':
+                app.osc.send(result.address, result.args, source="input", sender=ip)
+            else:
+                app.osc.send(result.address, result.args)

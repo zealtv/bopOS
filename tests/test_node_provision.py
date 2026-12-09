@@ -61,15 +61,25 @@ else:
 ''')
             env = dict(os.environ, PATH=str(root / 'bin') + os.pathsep + os.environ['PATH'],
                        FIXTURE_ROOT=str(root), FIXTURE_PYTHON=sys.executable)
+            level = (REPO / 'systemd/provision-level').read_text()
+            self.assertGreaterEqual(int(level), 2)
             for adoption in ('fresh', 'existing'):
                 (root / 'calls').write_text('')
-                result = subprocess.run(['bash', str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=10)
+                # Level 2 removes bopOS's own Wi-Fi country setting and no other modprobe file
+                # (test_device_install checks provisioning never touches cmdline.txt).
+                modprobe = root / 'etc/modprobe.d'
+                modprobe.mkdir(parents=True, exist_ok=True)
+                (modprobe / 'bopos-wifi-country.conf').write_text('options cfg80211 ieee80211_regdom=AU\n')
+                (modprobe / 'site-other.conf').write_text('options example x=1\n')
+                result = subprocess.run(['bash', str(script)], cwd=root, env=env, capture_output=True, text=True, timeout=120)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 calls = (root / 'calls').read_text().splitlines()
                 self.assertEqual('disable bopos.service' in calls, adoption == 'existing')
                 self.assertEqual(calls[-1], 'marker published')
                 self.assertIn('enable bopos.target', calls)
-                self.assertEqual((root / 'etc/bopos/provision-level').read_text(), '1\n')
+                self.assertEqual((root / 'etc/bopos/provision-level').read_text(), level)
+                self.assertFalse((modprobe / 'bopos-wifi-country.conf').exists())
+                self.assertEqual((modprobe / 'site-other.conf').read_text(), 'options example x=1\n')
                 self.assertTrue((root / 'local/bin/bopos').exists())
                 self.assertTrue((root / 'bopos.config').exists())
 

@@ -514,12 +514,26 @@ def assets_pass(browser, base_url):
     eligible = [chip for chip in chips if not chip["disabled"]]
     ineligible = [chip for chip in chips if chip["disabled"]]
     check("every discovered device is a chip", len(chips) == 2, repr(chips))
+    check("Assets does not repeat device reasons in a second list",
+          page.locator("#asset-target-reasons").count() == 0)
     check("the assigned device is choosable and chosen",
           len(eligible) == 1 and eligible[0]["uid"] == UID_A
           and eligible[0]["on"], repr(chips))
     check("the unassigned device is a disabled chip wearing its reason",
           len(ineligible) == 1 and "unassigned" in ineligible[0]["text"],
           repr(chips))
+    for theme in ("light", "dark"):
+        page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+        reason_ink = page.locator("#asset-target-host button:disabled small").evaluate("""node => {
+          const reason = getComputedStyle(node), chip = getComputedStyle(node.parentElement);
+          const reference = getComputedStyle(document.querySelector('#asset-target-title'));
+          let unfaded = true;
+          for (let parent = node; parent; parent = parent.parentElement) {
+            if (Number(getComputedStyle(parent).opacity) < 1) unfaded = false;
+          }
+          return reason.color === reference.color && reason.fontSize === chip.fontSize && unfaded;
+        }""")
+        check(f"{theme}: disabled reason uses full-strength muted label ink at chip size", reason_ink)
     check("the catalog compares against the chosen device",
           "compared with" in page.locator("#asset-catalog-summary").inner_text())
     check("no page errors", not errors, repr(errors))

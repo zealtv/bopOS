@@ -1,21 +1,73 @@
 // Physical device roster, diagnostics, administration and live controls.
 function row(d, seat) {
   const status = d.online ? (Number(d.engine_alive) === 0 ? "crashed" : "online") : "offline";
-  const assignment = d.revoking_assignment ? "clearing assignment" : seat ? `bound · Seat ${seat.id}` : "unbound";
-  const telemetry = [
-    d.version || d.report?.release ? nodeVersionMarkup(d.report, d.version) : "",
-    d.rssi != null ? esc(`${d.rssi} dBm`) : "",
-  ].filter(Boolean).join(" · ");
-  const classes = `${d.uid === selected ? "selected" : ""} ${badgeTone(d.patch_badge)}`;
-  const button = deviceRosterButton({
-    classes,
-    d,
-    status,
-    telemetry,
-    assignment,
-  });
-  const unmanaged = window.WifiNetworks?.unmanaged(d) || "";
-  return unmanaged ? `<div class="wifi-device-card ${classes}">${button}${unmanaged}</div>` : button;
+  const assignment = d.revoking_assignment ? "clearing assignment" : seat ? seat.name || `Seat ${seat.id}` : "unbound";
+  const problems = deviceProblems(d);
+  const classes = `${d.uid === selected ? "selected" : ""} ${problems.length ? "device-exception-row" : ""}`;
+  return deviceRosterButton({ classes, d, seat, status, assignment, problems });
+}
+
+// A differing release is meaningful only against a clear fleet majority.
+// Unreported releases and a tied/mixed fleet supply no baseline.
+function fleetRelease() {
+  const releases = Object.values(installation.devices || {}).filter(d => !d.virtual)
+    .map(d => d.report?.release).filter(v => v && v !== "unknown").map(releaseShort);
+  const counts = new Map();
+  releases.forEach(v => counts.set(v, (counts.get(v) || 0) + 1));
+  return [...counts].find(([, n]) => n >= 2 && n > releases.length / 2)?.[0] || "";
+}
+
+function deviceProblems(d) {
+  const problems = [];
+  const add = (key, label, text) => problems.push({ key, label, text });
+  if (!d.online) add("offline", "offline", "Offline: this device is no longer sending heartbeats.");
+  if (Number(d.engine_alive) === 0) add("engine", "engine stopped", "Engine stopped: the last heartbeat reported no running audio engine.");
+  const badge = d.patch_badge || "unknown";
+  if (["failed", "timeout", "unanswered", "missing", "mismatch", "stale"].includes(badge)) {
+    add("patch", PATCH_BADGE_LABELS[badge], `Fleet patch: ${PATCH_BADGE_LABELS[badge]}.${d.patch_switch?.reason ? ` ${d.patch_switch.reason}` : ""}`);
+  }
+  if (d.device_enabled === false) add("disabled", "disabled", "Device disabled: output is disabled for this device.");
+  const wifi = d.wifi_sync;
+  if (d.report?.wifi && ["no Wi-Fi", "differs", "needs passphrase", "error"].includes(wifi)) {
+    add("wifi", wifi === "differs" ? "Wi-Fi differs" : wifi, `Wi-Fi list: ${wifi}. Compared with the dashboard's saved network list.`);
+  } else if (wifi === "kept old network") {
+    add("wifi", "Wi-Fi kept old network", "Wi-Fi list: kept old network. The device still has its old profile for the network it was on. Check the passphrase, then send the list again.");
+  } else if (wifi === "no report") {
+    add("wifi", "Wi-Fi no report", "Wi-Fi list: no report. The device hasn't reported since the list moved it to a new profile for the network it was on.");
+  }
+  const baseline = fleetRelease(), release = d.report?.release;
+  if (baseline && release && release !== "unknown" && releaseShort(release) !== baseline) {
+    add("release", "release differs", `Release differs: ${releaseShort(release)}; fleet majority ${baseline}.`);
+  }
+  // Newer bopOS against older root-installed pieces (contract 1.27): a hand
+  // pull, say. A node that doesn't report its levels shows nothing here.
+  if (provisionBehind(d)) {
+    const {installed, required} = d.report.provision;
+    add("provision", "needs bopos update",
+      `Needs bopos update: run it on this device. Its setup is at level ${installed}; its bopOS needs level ${required}.`);
+  }
+  return problems;
+}
+
+function provisionBehind(d) {
+  const p = d.report?.provision;
+  return Number.isInteger(p?.installed) && Number.isInteger(p?.required) && p.installed < p.required;
+}
+
+function deviceRosterTip(d, seat, problems) {
+  const full = d.report?.release;
+  const hash = d.report?.git_rev || d.version || "";
+  const version = full ? releaseTitle(full, hash) : `Release not reported by this node${hash ? ` (git ${hash})` : ""}`;
+  return [Identity.primary(d, installation),
+    ...problems.map(p => p.text),
+    `Seat: ${d.revoking_assignment ? "clearing assignment" : seat ? `${seat.name || `Seat ${seat.id}`} · ID ${seat.id}` : "unbound"}.`,
+    version,
+    `Signal: ${rssiPresentation(d.rssi).text}.`,
+    `Wi-Fi list: ${d.report?.wifi ? d.wifi_sync || "unreported" : "unreported"}.`,
+    `${deviceEnabledPresentation(d).label}.`,
+    `Fleet patch: ${PATCH_BADGE_LABELS[d.patch_badge || "unknown"] || d.patch_badge}.`,
+    `Last seen: ${d.last_seen ? ago(d.last_seen) : "unreported"}.`,
+  ].join("\n");
 }
 
 function deviceEnabledPresentation(d) {
@@ -33,6 +85,19 @@ function deviceEnabledIndicator(d) {
   return deviceEnabledMarkup(enabled, slash);
 }
 
+// Why Update patch is disabled, as one sentence per reason in the family
+// "<State> — <consequence>" (the Seat-card event gate and Device control use it too).
+const PATCH_UPDATE_NOTES = {
+  offline: "Offline — the patch can't be updated until this device is back.",
+  simulated: "Simulated device — only physical devices receive a patch update.",
+  unassigned: "Unbound — bind this device to a Seat before updating its patch.",
+};
+function patchUpdateNote(reason) {
+  if (!reason) return "";
+  if (reason === "No fleet patch set") return "No fleet patch set — set one before updating this device's patch.";
+  return reason.split(" · ").map(key => PATCH_UPDATE_NOTES[key] || key).join(" ");
+}
+
 function patchDiagnostics(d) {
   const installed = Array.isArray(d.patches) ? d.patches : [];
   const active = installed.find((patch) => patch.active) || installed.find((patch) => patch.name === d.report?.patch);
@@ -40,11 +105,18 @@ function patchDiagnostics(d) {
   const fetchPhase = desired.name ? (d.fetch || {})[`patch:${desired.name}`] : null;
   const rows = installed.map((patch) => installedPatchRow(patch)).join("");
   const reason = patchPushReason(d) || (!desired.name ? "No fleet patch set" : "");
+  const reasonText = patchUpdateNote(reason);
   const switchAttempt = d.patch_switch || {};
   return [
     `<section id="patch-diagnostics">`,
     `<div class="section-head"><h2>Patch diagnostics</h2>${patchBadge(d.patch_badge)}</div>`,
-    `<p class="dim">observed current: <b>${esc(active?.name ?? d.report?.patch ?? "—")}</b>`,
+    `<p class="dim">${esc(devicePatchSentence(d))}`,
+    d.patch_badge === "unanswered"
+      ? (d.patch_switch?.status === "unanswered"
+        ? " No switch acknowledgement received. Use Update patch to retry."
+        : " No fetch acknowledgement received. Use Update patch to retry.")
+      : "",
+    d.patch_badge === "switching" && fetchPhase === "sent" ? " Waiting for fetch acknowledgement." : "",
     `</p>`,
     `<dl>`,
     `<dt>Desired patch</dt>`,
@@ -76,7 +148,7 @@ function patchDiagnostics(d) {
     `<tbody>${rows || '<tr><td colspan="4">No patch listing reported.</td></tr>'}</tbody>`,
     `</table>`,
     `</div><div class="actions patch-remediation"><button id="fleet-patch-retry" ${reason || performanceActive() ? "disabled" : ""}>Update patch</button></div>`,
-    reason ? `<p class="dim patch-target-note">${esc(reason)}</p>` : "",
+    reason ? `<p class="dim patch-target-note">${esc(reasonText)}</p>` : "",
     `</section>`,
   ].join("");
 }
@@ -280,16 +352,9 @@ const DEVICE_CONTROL_OPEN = "bopos.device-control-open";
 function deviceControlOpen() {
   // Collapsed by default (Bob, 2026-07-25); the choice is remembered.
   try {
-    return localStorage.getItem(DEVICE_CONTROL_OPEN) === "1";
+    return Fold.isOpen("device.control", { open: localStorage.getItem(DEVICE_CONTROL_OPEN) === "1" });
   } catch (_error) {
     return false;
-  }
-}
-function setDeviceControlOpen(open) {
-  try {
-    localStorage.setItem(DEVICE_CONTROL_OPEN, open ? "1" : "0");
-  } catch (_error) {
-    /* private mode: the panel just forgets */
   }
 }
 
@@ -299,36 +364,147 @@ function deviceLiveSchema() {
   // Event declarations travel beside the params (they are not `/p/*` values)
   // and are folded back in here, at the surface that renders rows — so nothing
   // else that reads `declarations` ever sees them.
-  const items = [...schema.declarations, ...(Array.isArray(schema.events) ? schema.events : [])];
+  const items = Array.isArray(schema.controls) ? schema.controls
+    : [...schema.declarations, ...(Array.isArray(schema.events) ? schema.events : [])];
   return { patch: schema.patch, declarations: items.map((item) => ({ ...item, path: item.path || [] })) };
 }
 
 function deviceControlSection(d) {
   const seat = Object.values(installation.seats || {}).find((item) => item.bound === d.uid);
   const schema = deviceLiveSchema();
-  const open = deviceControlOpen();
   const declarations = schema?.declarations || [];
   const live = !!d.online && Number(d.engine_alive) !== 0;
+  const open = deviceControlOpen();
   // Offline shows last known values, disabled — never hidden (Bob, 2026-07-25).
   const disabled = !seat || !live;
   const why = !seat
     ? "Unbound device — showing patch defaults. Live control targets content by Seat, " + "so bind this device to a Seat first."
     : !live
-      ? "Offline — showing the last known values."
+      ? (d.online ? "Audio engine stopped — showing the last known values." : "Offline — showing the last known values.")
       : "";
   const body = !declarations.length
     ? '<p class="dim">This patch declares no parameters.</p>'
     : `<div class="promoted-controls">${deviceSurface.tree("device", d.uid, seat ? [seat] : [], declarations, disabled)}</div>`;
   const source = schema?.patch ? `<p class="dim">${esc(schema.patch)} · fleet patch</p>` : "";
-  return [
-    `<section id="device-control" class="device-control${disabled ? " disabled" : ""}">
-    <div class="section-head">`,
-    `<div><h2>Device control</h2>${source}</div>`,
-    `<button id="device-control-toggle" aria-expanded="${open}" aria-controls="device-control-body">${open ? "Hide" : "Show"}</button>`,
-    `</div>
-    <div id="device-control-body" ${open ? "" : "hidden"}>${why ? `<p class="dim">${esc(why)}</p>` : ""}${body}</div>
-  </section>`,
-  ].join("");
+  return deviceDetailFold({
+    id: "device.control", title: "Device control", summary: schema?.patch ? `${schema.patch} · fleet patch` : "This patch declares no parameters.",
+    open,
+    markup: `<section id="device-control" class="device-control${disabled ? " disabled" : ""}">
+      ${source}<div id="device-control-body" ${open ? "" : "hidden"}>${why ? `<p class="dim">${esc(why)}</p>` : ""}${body}</div>
+    </section>`,
+  });
+}
+
+// Reuse the existing content and its hooks, promoting the section itself to a
+// shared fold card. There is no extra nested card or second copy of a control.
+function deviceDetailFold({ id, title, summary, fault = "", markup, problem = false, open = false }) {
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  const section = template.content.firstElementChild;
+  const heading = section.querySelector("h2");
+  const headingId = heading?.id;
+  heading?.remove();
+  const head = section.querySelector(".section-head");
+  if (head && !head.textContent.trim() && !head.querySelector("button")) head.remove();
+  template.innerHTML = Fold.html({id, title, summary, fault, body: section.innerHTML, problem, open, card: true});
+  const fold = template.content.firstElementChild;
+  for (const attr of section.attributes) {
+    if (attr.name === "class") fold.classList.add(...section.classList);
+    else fold.setAttribute(attr.name, attr.value);
+  }
+  fold.querySelector(":scope > summary").classList.add("fold-head-wrap");
+  if (headingId) fold.querySelector(".fold-title").id = headingId;
+  if (id === "device.control") {
+    const toggle = fold.querySelector(":scope > summary");
+    toggle.id = "device-control-toggle";
+    toggle.setAttribute("aria-controls", "device-control-body");
+    toggle.setAttribute("aria-expanded", String(fold.open));
+    fold.querySelector("#device-control-body").hidden = !fold.open;
+  }
+  return fold.outerHTML;
+}
+
+function devicePatchSentence(d) {
+  const name = d.patches?.find(p => p.active)?.name || d.report?.patch;
+  const state = PATCH_BADGE_LABELS[d.patch_badge || "unknown"] || d.patch_badge;
+  if (d.patch_badge === "current" && d.online && Number(d.engine_alive) !== 0) return `Running ${name || installation.fleet_patch?.name || "—"}, matches the fleet patch.`;
+  return `${name || "Patch unreported"} · ${state}${d.patch_switch?.reason ? ` · ${d.patch_switch.reason}` : ""}`;
+}
+
+function deviceFoldStates(d, seat) {
+  const problems = deviceProblems(d);
+  const has = key => problems.some(p => p.key === key);
+  const audio = d.report?.audio, config = audio?.active || audio?.configured;
+  const log = d.report?.log;
+  const identityFaults = [has("wifi") && `Wi-Fi list ${d.wifi_sync}`, has("release") && "Release differs",
+    has("provision") && "Needs bopos update",
+    d.hostname_status === "err" && "Hostname error", d.rev?.status === "err" && "Update bopOS failed"].filter(Boolean);
+  const audioFaults = [d.audio_apply?.status === "err" && "Audio settings apply failed",
+    audio?.error || (["error", "failed"].includes(audio?.status) && `Audio ${audio.status}`),
+    audio?.configured && Array.isArray(audio.cards) && !audio.cards.some(card => card.id === audio.configured.card) && "Sound card unavailable",
+    audio?.active && !audioConfigEqual(audio.configured, audio.active) && "Saved settings not active"].filter(Boolean);
+  const logFaults = [log?.destination === "usb" && log.effective === "internal" && "USB not mounted",
+    d.log_apply?.status === "err" && "Log destination apply failed"].filter(Boolean);
+  const state = (summary, faults = []) => ({summary, fault: faults.join(" · "), problem: faults.length > 0});
+  return {
+    identity: state(`${d.hostname || "—"} · ${d.ip || "—"}${has("wifi") ? "" : ` · Wi-Fi list ${d.report?.wifi ? d.wifi_sync || "unreported" : "unreported"}`}`, identityFaults),
+    assignment: state(seat ? `${seat.name || `Seat ${seat.id}`} · ID ${seat.id}` : "unbound", d.revoking_assignment ? ["Clearing a stale node assignment"] : []),
+    patch: state(has("patch") ? `${d.report?.patch || "Patch unreported"}${d.patch_switch?.reason ? ` · ${d.patch_switch.reason}` : ""}` : devicePatchSentence(d),
+      has("patch") ? [PATCH_BADGE_LABELS[d.patch_badge] || d.patch_badge] : []),
+    control: state(installation.live_controls?.patch ? `${installation.live_controls.patch} · fleet patch` : "This patch declares no parameters."),
+    audio: state(config ? `${config.sample_rate} Hz · ${config.period_size} frames × ${config.nperiods}` : "Audio settings unreported", audioFaults),
+    logging: state(log?.effective === "ram" ? "Performance" : log?.effective === "usb" ? "Writing to USB stick" : log?.effective === "internal" ? "Writing to internal storage" : "Log destination unreported", logFaults),
+    assets: state(!Array.isArray(d.assets) ? "Inventory not yet reported" : `${d.assets.length} installed slot${d.assets.length === 1 ? "" : "s"}`),
+    report: state(d.report ? `${Object.keys(d.report).length} reported fields` : "Report unreported"),
+  };
+}
+
+// Update fault rows without replacing editable controls during the input guard.
+function updateDeviceFaultRows(d, states) {
+  const root = $("#detail");
+  root.querySelectorAll("[data-device-warning]").forEach(el => el.remove());
+  root.querySelectorAll(".device-fault-row").forEach(el => el.classList.remove("device-fault-row"));
+  const mark = (selector, phrase = "") => {
+    const row = root.querySelector(selector);
+    if (!row) return;
+    row.classList.add("device-fault-row");
+    const prefix = document.createElement("span");
+    prefix.dataset.deviceWarning = "";
+    prefix.textContent = `⚠ ${phrase ? phrase + " · " : ""}`;
+    row.prepend(prefix);
+  };
+  if (deviceProblems(d).some(p => p.key === "wifi")) mark("[data-wifi-sync]");
+  const versionKeys = deviceProblems(d).map(p => p.key).filter(key => key === "release" || key === "provision");
+  if (versionKeys.length) mark('[data-device-fact="version"]', versionKeys.includes("provision") ? "Needs bopos update" : "");
+  if (d.hostname_status === "err") mark("#device-hostname-value", "Hostname error");
+  if (d.rev?.status === "err") mark('[data-device-fact="converged"]');
+  if (states.assignment.problem) mark("#device-binding p");
+  if (states.patch.problem) mark("#patch-diagnostics > .fold-body > p");
+  if (states.audio.problem) mark("#device-audio .section-head p", states.audio.fault);
+  if (states.logging.problem) mark("#device-log .section-head p", states.logging.fault);
+}
+
+function deviceIOFold(d) {
+  const markup = DeviceIO.section(d);
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  const root = template.content;
+  const summary = root.querySelector("[data-io-bus-status]").textContent;
+  const count = root.querySelectorAll("[data-io-module]").length;
+  const faults = [d.io_error?.error, ...Object.values(d.io_reinit || {}).filter(r => r.status === "err" || r.error).map(r => r.error || "Re-init failed"),
+    ...root.querySelectorAll(".device-io-state:has(.device-io-warning), .device-io-feedback, .device-io-reason:has(.device-io-warning)")].filter(Boolean).map(value => typeof value === "string" ? value : value.textContent.replace("⚠", "").trim()).filter(Boolean);
+  return deviceDetailFold({id: "device.io", title: "IO", fault: [...new Set(faults)].join(" · "), summary: `${summary} · ${count} module${count === 1 ? "" : "s"}`, markup,
+    problem: !!root.querySelector(".device-io-warning") || Object.values(d.io_reinit || {}).some(receipt => receipt.status === "err" || receipt.error)});
+}
+
+function deviceDetailFocusTarget(active) {
+  if (!$("#detail").contains(active)) return null;
+  if (active.id) return `#${CSS.escape(active.id)}`;
+  const fold = active.closest("details[data-fold]");
+  if (active.matches("summary.fold-head") && fold) return `[data-fold="${CSS.escape(fold.dataset.fold)}"] > summary`;
+  const attrs = [...active.attributes].filter(a => a.name.startsWith("data-") && a.name !== "data-tip");
+  if (attrs.length) return active.localName + attrs.map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join("");
+  return null;
 }
 
 function renderDeviceDetail() {
@@ -338,10 +514,17 @@ function renderDeviceDetail() {
     return;
   }
   const active = document.activeElement;
+  const focusTarget = deviceDetailFocusTarget(active);
   if ($("#detail").contains(active) && active.matches("input,select")) {
     updateDeviceEnabledControls(d);
     updateDeviceHostnameControls(d);
-    DeviceIO.update($("#detail"), d, (kind, data) => ws.send(kind, data));
+    const seat = Object.values(installation.seats || {}).find(item => item.bound === d.uid);
+    const states = deviceFoldStates(d, seat);
+    for (const [key, state] of Object.entries(states)) Fold.set(`device.${key}`, state);
+    updateDeviceFaultRows(d, states);
+    updateDevicePatchSummary(d, states.patch);
+    DeviceIO.update($("#detail"), d, (kind, data) => ws.send(kind, data), deviceIOFold);
+    if (focusTarget) $("#detail").querySelector(focusTarget)?.focus({preventScroll: true});
     return;
   }
   const seat = Object.values(installation.seats || {}).find((item) => item.bound === d.uid);
@@ -351,7 +534,7 @@ function renderDeviceDetail() {
   const assignOptions = emptySeats
     .map((item) => `<option value="${item.id}">${esc(item.name || `Seat ${item.id}`)} · ID ${item.id}</option>`)
     .join("");
-  const health = !d.online ? "offline" : Number(d.engine_alive) === 0 ? "engine stopped" : "healthy";
+  const health = !d.online ? "Offline" : Number(d.engine_alive) === 0 ? "Engine stopped" : "Healthy";
   const displayAlias = Identity.primary(d, installation);
   const hostnameTarget = displayAlias.trim().toLowerCase().replace(/\s+/g, "-");
   const hostnamePending = d.hostname_status === "pending";
@@ -369,7 +552,7 @@ function renderDeviceDetail() {
   // than theoretical link viability: -60 dBm or better is good, -61..-75 is
   // marginal, and below -75 is poor. Wired/absent reports stay neutral.
   const rssi = rssiPresentation(d.rssi);
-  const rssiMarkup = `<span class="device-rssi" data-rssi-health="${rssi.health}">${esc(rssi.text)}</span>`;
+  const rssiMarkup = `<span class="device-rssi" data-rssi-health="${rssi.health}">${rssi.health === "poor" ? "⚠ " : ""}${esc(rssi.text)}</span>`;
   const binding = d.revoking_assignment
     ? '<section id="device-binding"><h2>Assignment</h2><p class="dim">Clearing a stale ' +
       "node assignment. This device cannot be rebound until it acknowledges ID " +
@@ -395,32 +578,39 @@ function renderDeviceDetail() {
           `</div>`,
           `</section>`,
         ].join("");
+  const states = deviceFoldStates(d, seat);
+  const fold = (key, title, markup) => deviceDetailFold({id: `device.${key}`, title, markup, ...states[key]});
   $("#detail").innerHTML = [
-    `<section>${deviceTitleMarkup(displayAlias, d, enabled)}${deviceAliasMarkup({
-      displayAlias,
-      d,
-      hostnamePending,
-      hostnameCurrent,
-      hostnameActionLabel,
-    })}${deviceFactsMarkup({
-      d,
-      seat,
-      health,
-      rssiMarkup,
-    })}</section>
-    ${deviceActionsMarkup(d, seat)}
-    ${binding}
-    ${patchDiagnostics(d)}
-    ${deviceControlSection(d)}
-    ${audioSection(d)}
-    ${logSection(d)}
-    ${DeviceIO.section(d)}
-    ${deviceAssetsMarkup(d)}
-    ${deviceReportMarkup(d)}`,
+    `<section id="device-summary">${deviceTitleMarkup(displayAlias, d, enabled)}
+      <div class="device-summary-facts">
+        <span class="device-health ${health === "Healthy" ? "online" : health === "Offline" ? "offline" : ""}">${health === "Healthy" ? "" : "⚠ "}${health}</span>
+        <span>Seat: ${seat ? `${esc(seat.name || `Seat ${seat.id}`)} · ID ${seat.id}` : "unbound"}</span>
+        ${rssiMarkup}<span class="dim">Last seen: ${d.last_seen ? ago(d.last_seen) : "—"}</span>
+      </div>${devicePatchSummary(d, states.patch)}
+      ${deviceActionsMarkup(d, seat)}</section>`,
+    fold("identity", "Identity", `<section>${deviceAliasMarkup({displayAlias, d, hostnamePending, hostnameCurrent, hostnameActionLabel})}${deviceFactsMarkup({d})}</section>`),
+    fold("assignment", "Assignment", binding),
+    fold("patch", "Patch", patchDiagnostics(d)),
+    deviceControlSection(d),
+    fold("audio", "Audio", audioSection(d)),
+    fold("logging", "Logging", logSection(d)),
+    deviceIOFold(d),
+    fold("assets", "Assets", deviceAssetsMarkup(d)),
+    fold("report", "Report", deviceReportMarkup(d)),
   ].join("");
+  updateDeviceFaultRows(d, states);
   bindDeviceDetailControls(d);
   bindPatchDiagnostics(d);
   DeviceIO.bind($("#detail"), d, (kind, data) => ws.send(kind, data));
+  if (focusTarget) $("#detail").querySelector(focusTarget)?.focus({preventScroll: true});
+}
+
+function devicePatchSummary(d, state) {
+  return `<p class="device-patch-sentence${state.problem ? " device-patch-warning" : ""}">${state.problem ? "⚠ " : ""}${esc(devicePatchSentence(d))}</p>`;
+}
+function updateDevicePatchSummary(d, state) {
+  const line = $("#device-summary .device-patch-sentence");
+  if (line) line.outerHTML = devicePatchSummary(d, state);
 }
 
 function rssiPresentation(raw) {
@@ -527,14 +717,15 @@ function bindDeviceDetailControls(d) {
 }
 
 function bindDeviceControl(d) {
-  const toggle = $("#device-control-toggle");
-  if (toggle)
-    toggle.onclick = () => {
-      setDeviceControlOpen(!deviceControlOpen());
-      renderDeviceDetail();
-    };
-  const body = $("#device-control-body");
-  if (body && !body.hidden) deviceSurface.bind(body);
+  const fold = $("#device-control"), body = $("#device-control-body");
+  if (!fold || !body) return;
+  const sync = () => {
+    body.hidden = !fold.open;
+    $("#device-control-toggle").setAttribute("aria-expanded", String(fold.open));
+    if (fold.open) deviceSurface.bind(body);
+  };
+  fold.addEventListener("toggle", sync);
+  sync();
 }
 
 function bindAudioControls(d) {
@@ -612,15 +803,20 @@ function bindLogControls(d) {
   };
 }
 
-function deviceRosterButton({ classes, d, status, telemetry, assignment }) {
+function deviceRosterButton({ classes, d, seat, status, assignment, problems }) {
+  const tip = deviceRosterTip(d, seat, problems);
+  const signal = rssiPresentation(d.rssi);
+  const bars = signal.health === "good" ? 4 : signal.health === "marginal" ? 2 : signal.health === "poor" ? 1 : 0;
+  const dot = identifyDot(d, status, Tip.attrs(`${status === "online" ? "Online: receiving heartbeats." : status === "crashed" ? "Online; audio engine stopped." : "Offline: no recent heartbeat."}${d.online ? " Click to Identify this device." : " Identify is unavailable."}\n${tip}`, { label: status }));
   return [
-    `<button class="device-row ${classes}" data-uid="${esc(d.uid)}">${identifyDot(d, status)}`,
-    heartbeatBlip(d.uid),
-    `<span><strong>${esc(Identity.primary(d, installation))}</strong>`,
-    telemetry ? `<small>${telemetry}</small>` : "",
-    `<small class="device-binding-badge">${esc(assignment)}</small>`,
-    `<small class="wifi-chip" data-wifi-sync>${esc(d.wifi_sync || "no Wi-Fi")}</small>`,
-    `</span>${deviceEnabledIndicator(d)}${patchBadge(d.patch_badge)}</button>`,
+    `<button class="device-row ${classes}" data-uid="${esc(d.uid)}" ${Tip.attrs(tip, { control: true })}>${dot}`,
+    `<strong class="device-roster-name">${esc(Identity.primary(d, installation))}</strong>`,
+    // A wired or unreported node has no reading, so it draws no bars: four grey ghosts read as lost signal.
+    bars ? `<span class="device-signal" ${Tip.attrs(`Wi-Fi signal: ${signal.text}. Good: −60 dBm or better; marginal: −61 to −75; poor: below −75.`, { label: `Signal: ${signal.health}` })}>${
+      [1, 2, 3, 4].map(n => `<i class="${n <= bars ? "filled" : ""}"></i>`).join("")}</span>` : "",
+    `<small class="device-binding-badge" ${Tip.attrs(`Seat assignment: ${seat ? `${seat.name || `Seat ${seat.id}`} · ID ${seat.id}.` : "unbound. Bind this device to a Seat in its detail pane."}${d.revoking_assignment ? " Clearing a stale assignment before it can be rebound." : ""}`)}>${esc(assignment)}</small>`,
+    problems.length ? `<span class="device-exception" data-problem="${problems[0].key}" ${Tip.attrs(tip)}><span aria-hidden="true">⚠</span> ${esc(problems[0].label)}</span>` : "",
+    `</button>`,
   ].join("");
 }
 
@@ -647,7 +843,7 @@ function installedPatchRow(patch) {
 
 function deviceTitleMarkup(displayAlias, d, enabled) {
   return [
-    `<div class="section-head device-title"><h2>${esc(displayAlias)} ${d.undeclared ? '<b class="badge">UNDECLARED</b>' : ""}</h2>`,
+    `<div class="section-head device-title"><h2 class="title-tab">${esc(displayAlias)} ${d.undeclared ? '<b class="badge">UNDECLARED</b>' : ""}</h2>`,
     `<div class="device-enabled-control"><output id="device-enabled-status" aria-live="polite">${esc(enabled.terse)}</output>`,
     `<button id="device-enabled-toggle">${d.device_enabled === false ? "Enable" : "Disable"}</button>`,
     `</div>`,
@@ -674,7 +870,7 @@ function frameworkReceiptText(receipt) {
   return `${receipt.status} ${receipt.phase || "unknown"}`;
 }
 
-function deviceFactsMarkup({ d, seat, health, rssiMarkup }) {
+function deviceFactsMarkup({ d }) {
   return [
     `<dl>`,
     `<dt>Hostname</dt>`,
@@ -682,22 +878,19 @@ function deviceFactsMarkup({ d, seat, health, rssiMarkup }) {
     `<dt>UID</dt>`,
     `<dd><code>${esc(d.uid)}</code>`,
     `</dd>`,
-    `<dt>Seat</dt>`,
-    `<dd>${seat ? `${esc(seat.name || `Seat ${seat.id}`)} · ID ${seat.id}` : "unbound"}</dd>`,
-    `<dt>Health</dt>`,
-    `<dd class="device-health ${health === "healthy" ? "online" : health === "offline" ? "offline" : ""}">${health}</dd>`,
-    `<dt>Last seen</dt>`,
-    `<dd>${d.last_seen ? ago(d.last_seen) : "—"}</dd>`,
     `<dt>Version</dt>`,
-    `<dd>${nodeVersionMarkup(d.report, d.version)}</dd>`,
+    `<dd data-device-fact="version">${nodeVersionMarkup(d.report, d.version)}</dd>`,
     `<dt>Engine</dt>`,
     `<dd>${d.engine_alive ? "alive" : "stopped"}</dd>`,
-    `<dt>RSSI</dt>`,
-    `<dd>${rssiMarkup}</dd>`,
+    `<dt>Wi-Fi network</dt>`,
+    `<dd data-device-fact="wifi-network">${esc(d.report?.wifi?.active || "—")}</dd>`,
+    `<dt>Wi-Fi list</dt>`,
+    `<dd><span data-wifi-sync>${esc(d.report?.wifi ? d.wifi_sync || "unreported" : "unreported")}</span></dd>`,
+    (d.report?.wifi?.unmanaged || []).length ? `<dt>Unlisted network</dt><dd>${window.WifiNetworks?.unmanaged(d) || ""}</dd>` : "",
     `<dt>IP</dt>`,
     `<dd>${esc(d.ip)}</dd>`,
     `<dt>Converged</dt>`,
-    `<dd>${
+    `<dd data-device-fact="converged">${
       d.rev ? `${
       esc(d.rev.sha)
       } (${
@@ -713,19 +906,13 @@ function deviceFactsMarkup({ d, seat, health, rssiMarkup }) {
 }
 
 function deviceActionsMarkup(d, seat) {
-  return `<section><h2>Actions</h2><div class="actions"><button data-identify ${
-    d.online ? "" : "disabled"
-    }>Identify</button>${
-    ["reboot", "shutdown", "restart-engine", "updatebopos"].map((v) => `<button data-action="${
-    v
-    }" ${
-    d.online ? "" : "disabled"
-    }>${
-    actionLabel(v)
-    }</button>`).join("")
-    }${
-    seat ? "" : '<button id="device-forget">Forget</button>'
-    }</div></section>`;
+  return `<div class="device-summary-actions"><div class="btn-row">
+    <button class="btn-primary" data-identify ${Tip.attrs("Flash this device's light.", {control: true})} ${d.online ? "" : "disabled"}>Identify</button>
+    ${["reboot", "restart-engine", "updatebopos"].map(v => `<button data-action="${v}" ${d.online ? "" : "disabled"}>${actionLabel(v)}</button>`).join("")}
+    </div><div class="btn-row device-danger-actions">
+      <button class="btn-danger" data-action="shutdown" ${d.online ? "" : "disabled"}>${actionLabel("shutdown")}</button>
+      ${seat ? "" : '<button class="btn-danger" id="device-forget">Forget</button>'}
+    </div></div>`;
 }
 
 function deviceAssetsMarkup(d) {
@@ -753,3 +940,11 @@ function deviceReportMarkup(d) {
     report(d.report)
     }</section>`;
 }
+
+// Static controls use the same accessible tooltip helper as dynamic rows.
+[
+  ["#forget-offline", "Forget offline unbound devices. Bound devices are kept. Asks for confirmation."],
+  ['[data-all="reboot"]', "Reboot all devices. Audio stops while they restart. Asks for confirmation."],
+  ['[data-all="updatebopos"]', "Update bopOS on all devices. Asks for confirmation."],
+  ['[data-all="shutdown"]', "Shutdown All: power down all physical devices. Asks for confirmation."],
+].forEach(([selector, text]) => Tip.attach(document.querySelector(selector), text, { control: true }));

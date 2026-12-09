@@ -21,7 +21,20 @@ REPORT_FIELDS = frozenset('''uid hostname engine has_i2c has_wifi audio_channels
 # Optional fact, sent when the adapter has one: the node's display version
 # (version_identity.py), "1.0.0" or "1.0.0+dev.12.gabc1234" (contract 1.26).
 # Old nodes omit it, so consumers must treat absence as "not reported".
-OPTIONAL_REPORT_FIELDS = frozenset(['release'])
+# Optional fact (contract 1.27): the node's root-installed provision level and
+# the level its own checkout requires, {"installed": n, "required": m}. A node
+# that can't read either leaves it out; consumers treat absence as "not reported".
+OPTIONAL_REPORT_FIELDS = frozenset(['release', 'provision'])
+
+
+def provision_fact(value):
+    """The provision fact as sent, or None for anything malformed."""
+    if not isinstance(value, dict) or set(value) != {'installed', 'required'}:
+        return None
+    levels = [value['installed'], value['required']]
+    if any(type(level) is not int or level < 0 for level in levels):
+        return None
+    return {'installed': levels[0], 'required': levels[1]}
 
 
 def switch(value):
@@ -65,12 +78,15 @@ def json_reply(address, payload, *prefix):
     return address, values, 's' * len(values)
 
 
-def report(release=None, **facts):
+def report(release=None, provision=None, **facts):
     # Missing facts are adapter bugs, not invented defaults/capabilities.
     if facts.keys() != REPORT_FIELDS:
         raise ValueError('incomplete report facts: ' + str(REPORT_FIELDS ^ facts.keys()))
     if release is not None:
         facts['release'] = str(release)
+    provision = provision_fact(provision)
+    if provision is not None:
+        facts['provision'] = provision
     return json_reply('/os/report', dict(facts, contract_version=osc_contract.VERSION))
 
 

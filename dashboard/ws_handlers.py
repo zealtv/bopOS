@@ -147,7 +147,7 @@ class WSHandlers:
                     "data": {"ok": False, "error": error},
                 })
             return
-        self.osc.send(address, args)
+        self.osc.send(address, args, source="monitor")
         if ws is not None:
             await ws.send_json({
                 "type": "monitor_send_result",
@@ -1010,8 +1010,18 @@ class WSHandlers:
                                       self.state.data.get("room"))
         if point is None:
             return
+        # While another sender drives the points the edit is refused; the
+        # broadcast puts the asking browser back on the saved set.
         self.osc.upsert_point(point)
         await self.broadcast("points", {"points": self.state.data["points"]})
+
+    @ws_handler('take_over_points',
+                supervisor="dispatch", edit_blocked=True)
+    async def _ws_take_over_points(self, kind, data, ws):
+        # One full frame of the authored points; refused until an outside
+        # sender has been quiet 2 s (a Show step's hand-over is immediate).
+        if self.osc.take_over_points():
+            await self.broadcast("points", {"points": self.state.data["points"]})
 
     @ws_handler('clear_point',
                 supervisor="dispatch", edit_blocked=True)

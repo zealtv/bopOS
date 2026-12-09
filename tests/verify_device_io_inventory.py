@@ -81,6 +81,10 @@ def main():
                     page.set_default_timeout(12000)
                     errors = []
                     page.on("pageerror", lambda error: errors.append(str(error)))
+                    # These journeys inspect content using saved open-fold preferences.
+                    page.add_init_script("""for (const name of ['identity', 'io', 'report']) {
+                        localStorage.setItem('bopos-fold:device.' + name, '1');
+                    }""")
                     page.goto(base + "#devices")
                     page.wait_for_function("uid => !!installation.devices[uid]?.report?.io", arg=UID_A)
                     page.locator(f'#device-roster .device-row[data-uid="{UID_A}"] strong').click()
@@ -226,7 +230,7 @@ def main():
                         destination = Path(SCREENSHOTS)
                         destination.mkdir(parents=True, exist_ok=True)
                         for theme in ("light", "dark"):
-                            page.locator("#theme-select").select_option(theme)
+                            page.locator("#theme-select").evaluate("(el, theme) => { el.value=theme; el.dispatchEvent(new Event('change')); }", theme)
                             for width in (1440, 420):
                                 page.set_viewport_size({"width": width, "height": 1000})
                                 card.evaluate("element => window.scrollBy(0, element.getBoundingClientRect().top - 55)")

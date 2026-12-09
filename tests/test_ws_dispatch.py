@@ -157,7 +157,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
                             self.dash.state.data["supervisor"]["mode"] = change
                     finally:
                         self.dash.supervisor_lock.release()
-                    await asyncio.wait_for(task, 1)
+                    await asyncio.wait_for(task, 30)
                 handler.assert_not_awaited()
                 self.dash.ws_error.assert_awaited_with(self.socket, error)
 

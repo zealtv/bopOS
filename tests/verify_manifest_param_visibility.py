@@ -267,6 +267,7 @@ def main():
 
                 page.click("#tab-button-patches")
                 remote_editor = page.locator("#remote-command-editor")
+                remote_editor.locator(':scope > summary').click()
                 check("Remote command editor is a visible venue sibling",
                       remote_editor.is_visible()
                       and remote_editor.locator("p", has_text="Project setting").count() == 1
@@ -332,16 +333,9 @@ def main():
                       and not page.locator(
                           '#remote-command-editor [data-remote-command="updatebopos"]'
                       ).is_checked())
-                page.wait_for_selector("#manifest-params .manifest-check")
-                kind_options = page.locator(
-                    '#manifest-params select[data-manifest-field="kind"]'
-                ).first.locator("option").all_text_contents()
-                check("Patch-tab declaration editor uses the explicit kind grammar",
-                      kind_options == ["float", "int", "toggle", "enum", "text"])
-                check("Patch-tab declaration editor has no legacy type selector",
-                      page.locator(
-                          '#manifest-params [data-manifest-field="type"]'
-                      ).count() == 0)
+                check("read-only manifest renders values without disabled controls",
+                      page.locator('#manifest-controls input, #manifest-controls select').count() == 0
+                      and page.locator('#manifest-controls .manifest-param > [data-value-field="kind"]').count() == len(PARAMS))
                 kind_change = page.evaluate("""() => {
                   const enumParam = {kind:"int", min:0, max:8, default:2};
                   setManifestParamKind(enumParam, "enum");
@@ -362,11 +356,6 @@ def main():
                 # view **Remote** and ruled the manifest checkboxes follow it
                 # (desktop-ui-overhaul/02-component-unification). The flag still
                 # gates only that view; only its label changed.
-                check("Patch-tab checkbox is labelled Remote",
-                      page.locator(
-                          "#manifest-params .manifest-check").first.inner_text(
-                          ).strip() == "Remote")
-
                 # Reordering is an ordinary dirty manifest edit. Keep the
                 # nested texture declarations together so the tree renderer's
                 # visible row order can be asserted directly.
@@ -376,12 +365,24 @@ def main():
                 page.wait_for_function(
                     "() => installation.supervisor?.mode === 'edit'"
                     " && installation.editor?.patch === 'alpha'")
+                page.wait_for_selector("#manifest-controls .manifest-check")
+                kind_options = page.locator(
+                    '#manifest-controls select[data-manifest-field="kind"]'
+                ).first.locator("option").all_text_contents()
+                check("Patch-tab declaration editor uses the explicit kind grammar",
+                      kind_options == ["float", "int", "toggle", "enum", "text"])
+                check("Patch-tab declaration editor has no legacy type selector",
+                      page.locator(
+                          '#manifest-controls [data-manifest-field="type"]'
+                      ).count() == 0)
+                check("Patch-tab checkbox is labelled Remote",
+                      page.locator('#manifest-controls .manifest-check .manifest-label').first.text_content() == 'Remote')
                 page.locator(
-                    '#manifest-params [data-manifest-drag="params"]'
+                    '#manifest-controls [data-manifest-drag="controls"]'
                 ).first.wait_for(state="visible")
                 page.wait_for_function(
                     "() => !document.querySelector("
-                    "'#manifest-params [data-manifest-drag=\"params\"]'"
+                    "'#manifest-controls [data-manifest-drag=\"controls\"]'"
                     ").disabled")
 
                 check("host driver catalog is available without hardware imports",
@@ -397,41 +398,41 @@ def main():
                     page.locator('#manifest-editor').screenshot(path=os.path.join(
                         os.environ['BOPOS_MANIFEST_SCREENSHOTS'], 'manifest-io.png'))
 
-                param_rows = page.locator("#manifest-params .manifest-param")
+                param_rows = page.locator("#manifest-controls .manifest-param")
                 drag_before(
                     page,
                     param_rows.nth(2).locator(
-                        '[data-manifest-drag="params"]'),
+                        '[data-manifest-drag="controls"]'),
                     param_rows.nth(1))
                 param_order = page.evaluate(
-                    "() => manifestDraft.params.map(paramIdentity)")
+                    "() => manifestDraft.controls.filter(c => c.kind !== 'event').map(paramIdentity)")
                 check("parameter drag changes only presentation order",
                       param_order == ["gain", "texture/rate",
                                       "texture/density"],
                       repr(param_order))
 
-                event_rows = page.locator("#manifest-events .manifest-event")
+                event_rows = page.locator("#manifest-controls .manifest-event")
                 drag_before(
                     page,
                     event_rows.nth(1).locator(
-                        '[data-manifest-drag="events"]'),
+                        '[data-manifest-drag="controls"]'),
                     event_rows.nth(0))
                 event_order = page.evaluate(
-                    "() => manifestDraft.events.map(item => item.name)")
-                check("event drag reorders within the Events section",
+                    "() => manifestDraft.controls.filter(c => c.kind === 'event').map(item => item.name)")
+                check("event drag reorders within the root namespace",
                       event_order == ["release", "strike"],
                       repr(event_order))
 
-                # A parameter released over Events is not accepted as an
-                # Events insertion (and does not disturb either list).
+                # A nested parameter released over a root event is outside
+                # its sibling set and leaves both lists untouched.
                 parameter_handle = page.locator(
-                    '#manifest-params [data-manifest-drag="params"]').first
+                    '#manifest-controls .manifest-param [data-manifest-drag="controls"]').nth(1)
                 event_target = page.locator(
-                    "#manifest-events .manifest-event").first
+                    "#manifest-controls .manifest-event").first
                 drag_before(page, parameter_handle, event_target)
                 cross_section = page.evaluate(
-                    "() => ({params:manifestDraft.params.map(paramIdentity),"
-                    " events:manifestDraft.events.map(item => item.name)})")
+                    "() => ({params:manifestDraft.controls.filter(c => c.kind !== 'event').map(paramIdentity),"
+                    " events:manifestDraft.controls.filter(c => c.kind === 'event').map(item => item.name)})")
                 check("cross-section drag is a no-op",
                       cross_section == {
                           "params": ["gain", "texture/rate",
@@ -449,10 +450,12 @@ def main():
                 feedback = page.locator("#manifest-feedback").inner_text()
                 with open(manifest, encoding="utf-8") as source:
                     saved = json.load(source)
+                saved_params = [c for c in saved["controls"] if c["kind"] != "event"]
+                saved_events = [c for c in saved["controls"] if c["kind"] == "event"]
                 check("saved manifest persists parameter and event order",
-                      [item["name"] for item in saved["params"]]
+                      [item["name"] for item in saved_params]
                       == ["gain", "rate", "density"]
-                      and [item["name"] for item in saved["events"]]
+                      and [item["name"] for item in saved_events]
                       == ["release", "strike"],
                       f"feedback={feedback!r} manifest={saved!r}")
                 check("IO module name, type, normalized address and optional flag save atomically",

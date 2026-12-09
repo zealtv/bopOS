@@ -15,6 +15,19 @@ arguments and peers, case-insensitively, with wildcard/AND/negation semantics.
 Filters apply to both console panes. An invalid replacement keeps the previous
 acknowledged selection and displays the refusal.
 
+Incoming lines come from two sources. A device's reply arrives on the listen
+port and leads with the device's name (`sim <name>` for a Simulation device).
+A message from an outside app arrives on the input port and leads with
+`input <sender address>`; beneath it the Monitor says what the dashboard did:
+the address it forwarded to (`→ /all/e/…`), values it clamped, a refusal
+(`⚠ rejected: …`), or that a point message was not a well-formed point frame
+and went on unchanged. A packet that is not OSC at all shows as a rejection too.
+The **Source** filter (All, Devices, Input) also limits what is collected, like
+the traffic classes, so a busy fleet cannot push input lines out of the history;
+the same `capture_selection` carries it as `sources` (`devices` and/or `input`;
+empty means both). The class chips show each class's live rate even while it is
+excluded. Floats in lines show six significant figures; the wire is unchanged.
+
 Attribution uses explicit UID payloads, concrete selectors and fleet/group
 recipient scope, never shared IP alone. Unknown attribution is counted as
 unattributed and excluded from a UID-filtered view. This is an observation
@@ -40,11 +53,12 @@ handlers. Fields:
 ```json
 {"type":"capture_selection","data":{"generation":1,
  "directions":["in","out"],"uids":[],"include":["/os/"],"exclude":[],
- "classes":[],"map":true,"clock":false,"modules":null}}
+ "classes":[],"sources":[],"map":true,"clock":false,"modules":null}}
 ```
 
 Generations are increasing nonnegative JavaScript-safe integers. Directions
-are `in`/`out`; classes are `sync`/`heartbeat`/`points`. Each UID or prefix list
+are `in`/`out`; classes are `sync`/`heartbeat`/`points`; sources (applied to
+`in` only) are `devices`/`input`. Each UID or prefix list
 has at most 16 entries, each at most 128 characters; prefixes start with `/`.
 No regular expressions are evaluated at the server. `capture_status` confirms
 the accepted generation. Refusals include the accepted generation, rejected

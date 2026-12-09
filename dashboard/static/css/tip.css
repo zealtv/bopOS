@@ -1,0 +1,36 @@
+/* The tooltip bubble. One per page, placed by js/tip.js. */
+
+.tip-bubble {
+  position: fixed;
+  z-index: 1100;
+  top: 0;
+  left: 0;
+  max-width: min(280px, calc(100vw - 16px));
+  padding: 6px 9px;
+  border: 1px solid var(--strong-line);
+  border-radius: var(--radius-panel);
+  background: var(--console);
+  color: var(--console-text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-align: left;
+  text-transform: none;
+  white-space: pre-line;
+  box-shadow: 0 4px 14px #0005;
+  pointer-events: none;
+}
+.tip-bubble[hidden] {
+  display: none;
+}
+
+/* A fact that explains itself on hover or focus but isn't a control. */
+[data-tip-target] {
+  cursor: help;
+}
+[data-tip-target]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}

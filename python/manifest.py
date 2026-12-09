@@ -15,6 +15,7 @@ import re
 import shlex
 import sys
 import tempfile
+import unicodedata
 try:
     from . import io_protocol
     from .io_catalog import PERIPHERAL_TYPES
@@ -33,6 +34,7 @@ PARAM_KINDS = {
     "enum": "i",
     "text": "s",
 }
+RESERVED_IDENTITY_SEGMENTS = frozenset({'os', 'io', 'sync', 'e', 'p'})
 MAX_PARAM_SEGMENTS = 8
 MAX_PARAM_IDENTITY_BYTES = 255
 # An enum is an integer parameter that names its indices; the wire stays
@@ -44,6 +46,9 @@ OPTION_LABEL = re.compile(r"[^\x00\r\n]{1,32}")
 # momentary named fires; fields carry typed scalars.
 MAX_EVENT_FIELDS = 16
 MAX_EVENT_INT = 2 ** 24
+# An optional sentence a patch author writes for a parameter, event or field.
+# Presentation only: the OSC tab and OSCQuery description show it.
+MAX_DESCRIPTION_CHARS = 200
 _MISSING = object()
 
 
@@ -86,7 +91,7 @@ def declared_event(manifest, identity):
     """Find an event by canonical identity in a validated manifest."""
     if manifest is None:
         return None
-    return next((event for event in manifest.get("events", ())
+    return next((event for event in events_of(manifest)
                  if qualify_param(event) == identity), None)
 
 
@@ -168,6 +173,57 @@ def qualify_param(declaration):
     return identity
 
 
+def controls_of(manifest):
+    """Params and events as one ordered list; an event carries kind "event".
+
+    ``controls`` is canonical. Legacy arrays read as events then parameters;
+    this accessor also accepts raw /os/params JSON without filesystem access.
+    """
+    manifest = manifest or {}
+    if isinstance(manifest.get("controls"), list):
+        return manifest["controls"]
+    return ([{**item, "kind": "event"} for item in manifest.get("events", ())]
+            + list(manifest.get("params", ())))
+
+
+def params_of(manifest):
+    """Parameter declarations from either manifest form, in authored order."""
+    return [item for item in controls_of(manifest) if item.get("kind") != "event"]
+
+
+def events_of(manifest):
+    """Event declarations in the existing consumer shape (without kind)."""
+    return [{key: value for key, value in item.items() if key != "kind"}
+            for item in controls_of(manifest) if item.get("kind") == "event"]
+
+
+def _split_controls(manifest):
+    """Derive ``params`` and ``events`` from ``controls`` for validation."""
+    controls = manifest["controls"]
+    if "params" in manifest or "events" in manifest:
+        return "controls replaces params and events; declare only one form"
+    if not isinstance(controls, list):
+        return "controls must be a list"
+    params, events = [], []
+    for item in controls:
+        if not isinstance(item, dict):
+            return f"control {item!r} must be an object"
+        if item.get("kind") == "event":
+            events.append({key: value for key, value in item.items() if key != "kind"})
+        else:
+            params.append(item)
+    manifest["params"], manifest["events"] = params, events
+    return None
+
+
+def _merge_controls(manifest, order):
+    """Rebuild ``controls`` from the validated halves, in authored order."""
+    halves = {False: iter(manifest["params"]), True: iter(manifest.get("events", ()))}
+    manifest["controls"] = [
+        {**next(halves[True]), "kind": "event"} if is_event else next(halves[False])
+        for is_event in order]
+
+
 def raw(patch_path):
     """Verbatim manifest text, or None. /os/params serves exactly this."""
     try:
@@ -194,11 +250,19 @@ def validate(candidate, patch_path, require_entrypoint=True):
     error = _validate_entry(manifest, patch_path, require_entrypoint)
     if error is not None:
         return None, error
+    if "controls" in manifest:
+        error = _split_controls(manifest)
+        if error is not None:
+            return None, error
     for check in (_validate_params, _validate_events, _validate_io_modules,
                   _validate_caps):
         error = check(manifest)
         if error is not None:
             return None, error
+    order = [item.get("kind") == "event" for item in controls_of(manifest)]
+    _merge_controls(manifest, order)
+    manifest.pop("params", None)
+    manifest.pop("events", None)
     return manifest, None
 
 
@@ -326,6 +390,21 @@ def _validate_param_values(param):
     return None
 
 
+def _validate_description(item, label):
+    """A declaration's optional description: one short line of text."""
+    description = item.get("description")
+    if description is None:
+        return None
+    if (not isinstance(description, str)
+            or not 1 <= len(description) <= MAX_DESCRIPTION_CHARS
+            # Control characters and the Unicode line and paragraph separators
+            # (U+2028, U+2029, U+0085) all break a line.
+            or any(unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in description)):
+        return (f"{label}: description must be one line of 1–"
+                f"{MAX_DESCRIPTION_CHARS} characters")
+    return None
+
+
 def _validate_params(manifest):
     params = manifest.get("params", [])
     if not isinstance(params, list):
@@ -343,6 +422,8 @@ def _validate_params(manifest):
             identity = qualify_param(param)
         except ValueError as error:
             return str(error)
+        if identity.split('/')[0] in RESERVED_IDENTITY_SEGMENTS:
+            return f"identity {identity!r} starts with reserved segment {identity.split('/')[0]!r}"
         if identity in param_identities:
             return f"duplicate param identity {identity!r}"
         param_identities.add(identity)
@@ -350,6 +431,9 @@ def _validate_params(manifest):
         if error is not None:
             return error
         error = _validate_param_values(param)
+        if error is not None:
+            return error
+        error = _validate_description(param, f"param {param['name']}")
         if error is not None:
             return error
         normalized_params.append(param)
@@ -363,6 +447,7 @@ def _validate_events(manifest):
         return "events must be a list"
     normalized_events = []
     event_identities = set()
+    param_identities = {qualify_param(param) for param in manifest.get('params', [])}
     for original in events:
         if not isinstance(original, dict):
             return f"event {original!r} must be an object"
@@ -372,6 +457,10 @@ def _validate_events(manifest):
         except ValueError as error:
             return str(error)
         name = event["name"]
+        if identity.split('/')[0] in RESERVED_IDENTITY_SEGMENTS:
+            return f"identity {identity!r} starts with reserved segment {identity.split('/')[0]!r}"
+        if identity in param_identities:
+            return f"identity {identity!r} is declared as both a parameter and an event"
         if identity in event_identities:
             return f"duplicate event identity {identity!r}"
         event_identities.add(identity)
@@ -395,6 +484,9 @@ def _validate_events(manifest):
             if field_name in names:
                 return f"event {name}: duplicate field name {field_name!r}"
             names.add(field_name)
+            error = _validate_description(field, f"event {name} field {field_name}")
+            if error is not None:
+                return error
             error = _validate_param_kind(field) or _validate_param_values(field)
             if error:
                 return f"event {name} field: {error}"
@@ -419,6 +511,9 @@ def _validate_events(manifest):
         dashboard = event.get("dashboard")
         if dashboard is not None and not isinstance(dashboard, bool):
             return f"event {name}: dashboard must be true or false"
+        error = _validate_description(event, f"event {name}")
+        if error is not None:
+            return error
         normalized_events.append(event)
     if normalized_events or "events" in manifest:
         manifest["events"] = normalized_events
@@ -475,6 +570,19 @@ def load(patch_path):
     return validate(candidate, patch_path)
 
 
+def _save_meaning(manifest):
+    """Fill editor defaults for comparison without changing either model."""
+    if manifest is None:
+        return None
+    controls = []
+    for control in manifest['controls']:
+        control = dict(control, path=control.get('path', []))
+        if control['kind'] == 'event':
+            control.setdefault('dashboard', False)
+        controls.append(control)
+    return dict(manifest, controls=controls, io_modules=manifest.get('io_modules', []))
+
+
 def write_atomic(patch_path, candidate, require_entrypoint=True):
     """Validate and atomically replace a patch manifest.
 
@@ -486,6 +594,11 @@ def write_atomic(patch_path, candidate, require_entrypoint=True):
     if manifest is None:
         return None, error
     destination = os.path.join(patch_path, MANIFEST_NAME)
+    # A presentation-only edit/save must preserve the author's original bytes,
+    # including formatting and omitted defaults. Compare validated meanings.
+    current, _error = load(patch_path)
+    if _save_meaning(current) == _save_meaning(manifest):
+        return manifest, None
     temporary = None
     try:
         fd, temporary = tempfile.mkstemp(
@@ -512,7 +625,7 @@ def write_atomic(patch_path, candidate, require_entrypoint=True):
 def warnings(manifest):
     """Non-fatal advisories for a manifest that load() accepted."""
     notes = []
-    params = manifest.get("params", [])
+    params = params_of(manifest)
     if params and not any(param.get("dashboard") is True for param in params):
         notes.append("no param with dashboard:true: "
                      "the dashboard device card will be status-only")

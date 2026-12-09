@@ -24,7 +24,12 @@
     root.dataset.themePreference = preference;
     root.style.colorScheme = theme;
     const themeColor = document.querySelector('meta[name="theme-color"]');
-    if (themeColor) themeColor.content = theme === "light" ? "#f8f0fc" : "#101316";
+    if (themeColor) {
+      // The page's own ground, once its stylesheet has loaded; this script
+      // serves two pages whose light grounds differ.
+      const ground = getComputedStyle(root).getPropertyValue("--bg").trim();
+      themeColor.content = ground || (theme === "light" ? "#dfe3e8" : "#101316");
+    }
     const control = document.querySelector("#theme-select");
     if (control && control.value !== preference) control.value = preference;
   }
@@ -43,6 +48,7 @@
   applyTheme(initialPreference);
 
   document.addEventListener("DOMContentLoaded", function () {
+    applyTheme(storedPreference());
     const control = document.querySelector("#theme-select");
     if (!control) return;
     control.value = storedPreference();

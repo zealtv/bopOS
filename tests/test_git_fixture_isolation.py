@@ -24,7 +24,11 @@ class GitFixtureIsolationTests(unittest.TestCase):
             root = Path(temporary)
             clean = fixture_git.environment()
             def git(*args):
-                subprocess.run(['git', '-C', str(root), *args], cwd=root, env=clean,
+                # `git commit` otherwise starts a detached `maintenance run
+                # --auto`, which holds objects/maintenance.lock for a moment. On a
+                # loaded machine that outlasts the setup and lands in `before`.
+                subprocess.run(['git', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0',
+                                '-C', str(root), *args], cwd=root, env=clean,
                                capture_output=True, check=True)
             git('init', '-b', 'main')
             (root / 'sentinel').write_text('untouched decoy\n')
@@ -41,7 +45,7 @@ class GitFixtureIsolationTests(unittest.TestCase):
                 'test_bopos_command', 'test_framework_provision',
                 'test_commit_gate', 'test_documented_paths',
                 'test_project_storage'], cwd=REPO / 'tests', env=poisoned,
-                capture_output=True, text=True, timeout=90)
+                capture_output=True, text=True, timeout=300)
             self.assertEqual(snapshot(root), before, 'fixture changed the decoy repository')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

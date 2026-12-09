@@ -59,6 +59,10 @@ def main():
                     errors = []
                     context.on('page', lambda tab: tab.on('pageerror', lambda error: errors.append(str(error))))
                     page = context.new_page()
+                    # These journeys inspect content using saved open-fold preferences.
+                    page.add_init_script("""for (const name of ['io']) {
+                        localStorage.setItem('bopos-fold:device.' + name, '1');
+                    }""")
                     page.goto(base+'#devices')
                     page.wait_for_function('uid => !!installation.devices[uid]?.report?.io?.modules?.adc', arg=UID_A)
                     page.wait_for_function('Object.keys(installation.devices).length === 2')
@@ -204,7 +208,10 @@ def main():
                         for _ in range(12):
                             page.locator('.monitor-resize').press('ArrowUp')
                         for theme in ('light','dark'):
-                            page.select_option('#theme-select', theme)
+                            # Theme now lives in the inactive Settings tab.
+                            # Set this visual fixture without changing the
+                            # Devices/Monitor selection under test.
+                            page.locator('#theme-select').evaluate("(el, theme) => { el.value=theme; el.dispatchEvent(new Event('change')); }", theme)
                             page.wait_for_timeout(150)
                             assert page.evaluate('document.querySelector("#monitor-dock").scrollWidth <= innerWidth')
                             assert page.evaluate('''() => [...document.querySelectorAll('.module-panel')].every(panel=>panel.scrollWidth<=panel.clientWidth)''')

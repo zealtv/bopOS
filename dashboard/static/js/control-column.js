@@ -237,7 +237,8 @@
       const schema = state().live_controls;
       if (!schema || typeof schema.patch !== "string" ||
           !Array.isArray(schema.declarations)) return null;
-      const items = [
+      // `controls` is the manifest's one order, params and events together.
+      const items = Array.isArray(schema.controls) ? schema.controls : [
         ...schema.declarations,
         ...(Array.isArray(schema.events) ? schema.events : []),
       ];
@@ -349,8 +350,19 @@
         : scope === "group"
           ? `g${item.id} · ${members.length} ${members.length === 1 ? "Seat" : "Seats"}`
           : `Seat ${item.id} · ${deviceName ? `${deviceName} · ` : ""}${device ? (device.online ? "online" : "offline") : (item.bound ? "offline" : "unbound")}`;
+      // A Seat with no live device gets no fire buttons, the gate Device detail
+      // already applies (`!seat || !live`). `device` is whatever stands behind
+      // the Seat in the current mode: its bound node in Live, or its virtual
+      // audition device in Simulation, where an unbound Seat has one too.
+      const eventGate = scope === "seat" && !live
+        ? {disabled: true, reason: device?.online
+          ? "Audio engine stopped — events can't be fired until it runs again."
+          : device || item.bound
+            ? "Offline — events can't be fired until this Seat's device is back."
+            : "Unbound Seat — bind a device to it before firing events."}
+        : {};
       const controls = declarations.length
-        ? `<div class="promoted-controls">${surface.tree(scope, targetId, members, declarations, empty)}</div>`
+        ? `<div class="promoted-controls">${surface.tree(scope, targetId, members, declarations, empty, eventGate)}</div>`
         : "";
       const cardKey = `${scope}:${targetId ?? "all"}`;
       // An emptied group keeps its column and says so out loud: `aria-disabled`
@@ -402,6 +414,10 @@
       return `<p class="live-unresolved">${esc(said)}<button type="button" data-choose-target>choose a target</button></p>`;
     }
 
+    // Keyboard focus survives a repaint through the surface's `repaint`, which
+    // Patch Edit uses too.
+    const repaint = (markup, bind) => surface.repaint(cards, markup, bind);
+
     function renderCards() {
       if (isInteracting?.()) return;
       if (pendingHold) {
@@ -417,9 +433,10 @@
       cards.dataset.liveView = selectionMode(selection);
       if (!selection.length) {
         cards.style.removeProperty("--target-grid-max");
-        cards.innerHTML = unresolvedTarget();
-        cards.querySelector("[data-choose-target]").onclick = () =>
-          targetPicker.reveal();
+        repaint(unresolvedTarget(), () => {
+          cards.querySelector("[data-choose-target]").onclick = () =>
+            targetPicker.reveal();
+        });
         return;
       }
       const rendered = deriveAllTargets
@@ -448,8 +465,7 @@
       } else {
         cards.style.removeProperty("--target-grid-max");
       }
-      cards.innerHTML = rendered.join("") || '<p class="empty">No Seats</p>';
-      bindCards();
+      repaint(rendered.join("") || '<p class="empty">No Seats</p>', bindCards);
     }
 
     function updateLocalParams(scope, targetId, identity, value) {

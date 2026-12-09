@@ -1,5 +1,5 @@
 .module-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:12px;overflow:auto;min-height:0;align-content:start;padding:1px}
-.module-panels-feedback{color:var(--amber);font-size:12px;overflow-wrap:anywhere;flex:none}
+.module-panels-feedback{color:var(--amber-text);font-size:12px;overflow-wrap:anywhere;flex:none}
 .module-panels-feedback:empty{display:none}
 .module-panel{margin:0;padding:12px;background:var(--subpanel);border:1px solid var(--line);border-radius:var(--radius-control);min-width:0}
 .module-panel[hidden]{display:none}
@@ -8,7 +8,7 @@
 .module-panel-header small{color:var(--dim)}
 .module-panel button{font-size:12px;text-transform:none;flex:none}
 .module-panel-status{display:block;color:var(--dim);font-size:12px;margin-bottom:8px;overflow-wrap:anywhere}
-.module-panel-status.has-error{color:var(--amber)}
+.module-panel-status.has-error{color:var(--amber-text)}
 .module-panel-input{display:grid;grid-template-columns:40px minmax(110px,1fr) minmax(80px,1fr);gap:8px;align-items:center;font-size:12px;margin:6px 0}
 .module-panel-input output{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .module-panel-drive{grid-column:1/-1;display:flex;gap:8px;align-items:center}
@@ -25,7 +25,7 @@
 .module-panel-command strong{font-size:12px;width:100%}
 .module-panel-command label{display:grid;gap:4px;flex:1;min-width:100px;font-size:11px;color:var(--dim)}
 .module-panel-command input{min-width:0;width:100%;font:inherit;padding:6px;background:var(--subpanel);color:var(--text);border:1px solid var(--line);border-radius:var(--radius-control)}
-.module-panel-command output{width:100%;font-size:12px;color:var(--amber);overflow-wrap:anywhere}
+.module-panel-command output{width:100%;font-size:12px;color:var(--amber-text);overflow-wrap:anywhere}
 .module-panel-command output:empty{display:none}
 body.monitor-window{padding:0;overflow:hidden}
 body.monitor-window> :not(#monitor-dock){display:none!important}

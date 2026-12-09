@@ -53,6 +53,12 @@
     // they live here and not in the DOM.
     const openDrawers = new Set();
     const drafts = new Map();
+    // An edit the drawer could not compile: its raw fields, its kind and the
+    // message that says why nothing was sent. `drafts` only ever holds a valid
+    // argument list, so without this the next render rebuilt the drawer from
+    // the last valid one and the operator's text and the error disappeared
+    // (review M3). Cleared by the next valid edit, a Stop and a closed drawer.
+    const unsent = new Map();
     // A drawer is bound once. Its listeners are delegated, so a kind switch or
     // a segment edit that rewrites part of it needs no rebinding.
     const boundDrawers = new WeakSet();
@@ -67,6 +73,15 @@
       return seat.params?.[declaration.identity] ?? declaration.default ?? "";
     }
 
+    // The server stores `null`, not a missing key, for a value no device is
+    // known to share (a stopped free LFO). A missing key means "the declared
+    // default", which would be one more invented number.
+    function valueUnknown(seat, declaration) {
+      const params = seat.params;
+      return !!params && declaration.identity in params && params[declaration.identity] === null;
+    }
+    const UNKNOWN_VALUE = Symbol("unknown");
+
     function automationForSeat(seat, declaration) {
       if (!seat || declaration.kind === "text") return null;
       // Most targets are real Seats, keyed by their numeric id. The patch
@@ -80,12 +95,19 @@
 
     function aggregateValue(members, declaration) {
       if (!members.length) return {value: declaration.default ?? "", mixed: false, automation: null, automationMixed: false};
-      const values = members.map(seat => valueForSeat(seat, declaration));
+      // An unknown member differs from any known one, so a mixed target reads
+      // as mixed; only an all-unknown target is `unknown`.
+      const values = members.map(seat => valueUnknown(seat, declaration) ? UNKNOWN_VALUE : valueForSeat(seat, declaration));
+      const unknown = values.every(value => value === UNKNOWN_VALUE);
       const automation = members.map(seat => automationForSeat(seat, declaration));
       const signature = entry => entry ? JSON.stringify(entry.args) : null;
       const firstSignature = signature(automation[0]);
       const automationMixed = automation.some(entry => signature(entry) !== firstSignature);
-      return {value: values[0], mixed: values.some(value => !Object.is(value, values[0])),
+      // Any member fading from an unknown origin makes the aggregate pulse: the
+      // entries share their args, not their origin.
+      const fromUnknown = automation.some(entry => entry?.from_unknown === true);
+      return {value: valueForSeat(members[0], declaration), unknown, fromUnknown,
+              mixed: values.some(value => !Object.is(value, values[0])),
               automation: automationMixed ? null : automation[0], automationMixed};
     }
 
@@ -96,16 +118,21 @@
       if (entry.kind === "loop") return {glyph: "⟳", label: "loop"};
       const shape = entry.shape || "unknown";
       const glyph = ["sine", "tri", "drift"].includes(shape) ? "∿" : "⌁";
-      return {glyph, label: `${shape} LFO`};
+      // A free LFO has no marker, so the name says what the pulse cannot.
+      return {glyph, label: `${entry.free ? "free " : ""}${shape} LFO`};
     }
 
     function automationKey(seat, declaration) {
       return `${seat?.automation_key ?? seat?.id ?? "none"}:${declaration.identity}`;
     }
 
+    // Host time (ws.js HostClock) for everything measured from a host
+    // timestamp; the browser's own clock may differ from the host's.
+    const hostNow = () => window.HostClock?.now() ?? Date.now();
+
     function refreshAutomationAnchors(nextState) {
       const declarations = new Map((nextState.live_controls?.declarations || []).map(item => [item.identity, item]));
-      const now = Date.now();
+      const now = hostNow();
       const present = new Set();
       for (const [seatId, entries] of Object.entries(nextState.automation || {})) {
         for (const [identity, entry] of Object.entries(entries || {})) {
@@ -144,15 +171,20 @@
       try { parsed = window.ParamSpec.parse(entry.args || [], wireType(declaration)); }
       catch (_error) { return null; }
       const anchor = automationAnchors.get(automationKey(seat, declaration)) ||
-        {...window.ParamSpec.phaseAnchor(entry, parsed), atMs: Date.now()};
-      const elapsedMs = Math.max(0, anchor.elapsedMs + Date.now() - anchor.atMs);
+        {...window.ParamSpec.phaseAnchor(entry, parsed), atMs: hostNow()};
+      const elapsedMs = Math.max(0, anchor.elapsedMs + hostNow() - anchor.atMs);
       const periodMs = window.ParamSpec.totalDuration(parsed);
       if (parsed.mode === "fade" && elapsedMs >= periodMs) return null;
-      const model = {parsed, elapsedMs, periodMs, target: parsed.segments?.at(-1)?.value};
+      const model = {parsed, elapsedMs, periodMs, target: parsed.segments?.at(-1)?.value,
+        // A fade that started from a value the dashboard cannot state has no
+        // origin to animate from: the row pulses until the fade completes.
+        fromUnknown: parsed.mode === "fade" && entry.from_unknown === true};
       if (parsed.mode === "lfo") {
         model.minimum = window.ParamSpec.position(parsed.min, declaration);
         model.maximum = window.ParamSpec.position(parsed.max, declaration);
-        model.marker = !["sh", "drift"].includes(parsed.shape);
+        // A free LFO runs on each device's own phase, so no marker can say
+        // where it is: it pulses like sample-and-hold and drift.
+        model.marker = !parsed.free && !["sh", "drift"].includes(parsed.shape);
       } else if (parsed.mode === "loop") {
         model.marker = true;
         const samples = [];
@@ -276,17 +308,14 @@
     const eventFieldKey = (row, index) =>
       `${row.dataset.liveScope}:${row.dataset.liveId ?? "all"}:${row.dataset.paramPath}:${index}`;
 
-    // An event declaration renders its ratified row: fire, one control per
-    // declared field, then the name. Every event uses the global forward-sync
+    // An event declaration renders fields, then the name and fire at the right. Every event uses the global forward-sync
     // lead; there is deliberately no per-row synchronization choice. A field's
     // control is the one its kind has everywhere else (EventFields), named
     // above it; the declared default prefills it.
     function eventRow(scope, id, declaration, disabled) {
       const fields = window.EventFields.fieldsOf(declaration);
       const off = disabled ? " disabled" : "";
-      // Exactly one control per field, no held-open slots: the name hugs the
-      // last control (Bob, 2026-07-27), so a one-field event's name sits where
-      // its one control ends rather than where a longer event's last would.
+      // Fields wrap together above the name and fire in narrow panels.
       const controls = fields.map((field, index) => {
         const kind = field.kind === "text" ? " live-event-field-text" : "";
         const key = `${scope}:${id ?? "all"}:${declaration.identity}:${index}`;
@@ -294,11 +323,10 @@
           window.EventFields.controlHtml(field, index, eventDrafts.get(key), {
             attr: "data-event-field", off, inputClass: "live-event-box", invalid: eventInvalid.has(key)})}</label>`;
       }).join("");
-      // Reading order is the sending order (Bob, 2026-07-27): the trigger, the
-      // fields it will send, then the name.
+      // Keep keyboard and reading order aligned with the visible row.
       return `<div class="live-param live-param-event" data-live-scope="${esc(scope)}"${id == null ? "" : ` data-live-id="${esc(id)}"`} data-param-path="${esc(declaration.identity)}" data-event-fields="${esc(JSON.stringify(fields))}">
+        <div class="live-event-fields">${controls}</div><span class="live-param-name">${esc(declaration.name)}</span>
         <button type="button" class="live-event-send" aria-label="${esc(`fire ${declaration.name}`)}"${off}><span class="live-event-label">fire</span><i class="live-event-sweep" aria-hidden="true"></i></button>
-        ${controls}<span class="live-param-name">${esc(declaration.name)}</span>
       </div>`;
     }
 
@@ -311,13 +339,18 @@
         return eventRow(scope, eventId, declaration, disabled);
       }
       const state = aggregateValue(members, declaration);
-      const mixed = state.mixed || state.automationMixed;
+      // Unknown stands in the card's existing "mixed" look. A running generator
+      // owns the row, so it only applies with none.
+      const unknown = state.unknown && !state.automation && !state.automationMixed;
+      const mixed = state.mixed || state.automationMixed || unknown;
       const value = state.value;
       const sourceSeat = members[0];
       const model = state.automationMixed ? null : automationModel(state.automation, declaration, sourceSeat, value);
+      if (model && model.parsed.mode === "fade" && state.fromUnknown) model.fromUnknown = true;
       const automation = automationPresentation(model ? state.automation : null, state.automationMixed);
       const attrs = scopeAttrs(scope, id, declaration);
-      const valueLabel = state.mixed ? `${declaration.name}, mixed values` : declaration.name;
+      const valueLabel = state.mixed ? `${declaration.name}, mixed values`
+        : unknown ? `${declaration.name}, unknown` : declaration.name;
       const label = automation ? `${valueLabel}, automated, ${automation.label}` : valueLabel;
       const common = `${attrs} data-param-name="${esc(declaration.name)}" aria-label="${esc(label)}" ${automation ? 'data-automated="true"' : ""} ${disabled ? "disabled" : ""}`;
       const glyph = automation ? `<span class="live-param-glyph" aria-hidden="true">${automation.glyph}</span>` : "";
@@ -335,7 +368,7 @@
       // exact position. A toggle box and an enum select have neither, whatever
       // the shape.
       const tracksValue = kind === "numeric" && !!model &&
-        (model.parsed.mode === "fade" || !!model.marker);
+        ((model.parsed.mode === "fade" && !model.fromUnknown) || !!model.marker);
       const pulsing = !!model && !tracksValue &&
         (kind === "toggle" || kind === "enum" || kind === "numeric");
       let input;
@@ -367,11 +400,17 @@
         // number beside a moving marker. It shows dots in the modulation ink
         // instead (Bob, 2026-07-27). A fade is different — the rAF animator
         // samples it every frame and writes the box — so it keeps its number.
-        const display = mixed || (model && model.parsed.mode !== "fade") ? "·····"
+        const display = mixed || (model && (model.parsed.mode !== "fade" || model.fromUnknown)) ? "·····"
           : model?.parsed.mode === "fade" ? model.target
           : value;
+        // The box states what the wire carries: six significant figures, or
+        // the integer (ux-6b bug 5). Pure display; `value` itself is untouched.
+        const shown = display === "·····" ? display
+          : window.ValueBox ? window.ValueBox.format(display, declaration.kind === "int")
+          : display;
         const boxLabel = state.automationMixed ? `${declaration.name}, mixed automation`
           : state.mixed ? `${declaration.name}, mixed values`
+          : unknown ? `${declaration.name} value, unknown`
           : `${declaration.name} value`;
         const rangeValue = mixed ? (declaration.default ?? declaration.min ?? 0) : value;
         let motion = "";
@@ -388,22 +427,26 @@
             }
           }
           if (model.loopEasing) styles.push(`--auto-loop-easing:${model.loopEasing}`);
-          const marker = model.marker ? `<span class="live-param-marker auto-shape-${esc(shape)}${model.parsed.free ? " free" : ""}" style="${esc(styles.join(";"))}" aria-hidden="true"></span>` : "";
+          const marker = model.marker ? `<span class="live-param-marker auto-shape-${esc(shape)}" style="${esc(styles.join(";"))}" aria-hidden="true"></span>` : "";
           motion = marker;
         }
-        const fadeAttrs = model?.parsed.mode === "fade"
-          ? `data-fade-anchor="${esc(Date.now() - model.elapsedMs)}" data-fade-duration="${esc(model.periodMs)}" data-fade-from="${esc(model.parsed.from ?? state.automation?.from ?? value)}" data-fade-curve="${esc(model.parsed.curve ?? 0)}" data-fade-segments="${esc(JSON.stringify(model.parsed.segments.map(segment => ({value: segment.value, ms: segment.duration.ms}))))}"`
+        // A fade from an unknown origin has no values to sample, but the
+        // animator still clocks its end and asks for a render when it lands.
+        const fadeAttrs = model?.parsed.mode === "fade" && model.fromUnknown
+          ? `data-fade-anchor="${esc(hostNow() - model.elapsedMs)}" data-fade-duration="${esc(model.periodMs)}" data-fade-unknown="true"`
+          : model?.parsed.mode === "fade"
+          ? `data-fade-anchor="${esc(hostNow() - model.elapsedMs)}" data-fade-duration="${esc(model.periodMs)}" data-fade-from="${esc(model.parsed.from ?? state.automation?.from ?? value)}" data-fade-curve="${esc(model.parsed.curve ?? 0)}" data-fade-segments="${esc(JSON.stringify(model.parsed.segments.map(segment => ({value: segment.value, ms: segment.duration.ms}))))}"`
           : "";
         // A plain numeric readout (not mixed/automated) doubles as a click-to-type
         // precision field (40-precision-param-input); mixed/automation states keep a
         // static readout so takeover semantics are unchanged.
-        const preciseReadout = !state.automationMixed && !state.mixed && !model;
+        const preciseReadout = !state.automationMixed && !state.mixed && !unknown && !model;
         // `--v` is the fill/marker position for a *manual* row. Under a
         // periodic generator the animated marker element carries the fill
         // instead (it is the only thing that knows where the value is between
         // heartbeats), and the CSS hides the static fill behind it.
         const fillPosition = mixed ? 1 : window.ParamSpec.position(rangeValue, declaration);
-        input = `<output${preciseReadout ? ' data-precise="true"' : ""} class="live-param-value" aria-label="${esc(boxLabel)}"${declaration.kind === "int" ? ' data-integer="true"' : ""}${display === "·····" ? ' data-dots="true"' : ""}>${esc(display)}</output><span class="live-param-range-wrap" style="--v:${fillPosition}"><span class="live-param-fill" aria-hidden="true"></span>${motion}${nameSpan}<input ${common} type="range" min="${esc(declaration.min ?? 0)}" max="${esc(declaration.max ?? 1)}" step="${declaration.kind === "int" ? 1 : 0.01}" value="${esc(rangeValue)}" ${mixed ? 'data-mixed="true"' : ""} ${fadeAttrs}></span>`;
+        input = `<output${preciseReadout ? ' data-precise="true"' : ""} class="live-param-value value-box" aria-label="${esc(boxLabel)}"${declaration.kind === "int" ? ' data-integer="true"' : ""}${display === "·····" ? ' data-dots="true"' : ""}>${esc(shown)}</output><span class="live-param-range-wrap" style="--v:${fillPosition}"><span class="live-param-fill" aria-hidden="true"></span>${motion}${nameSpan}<input ${common} type="range" min="${esc(declaration.min ?? 0)}" max="${esc(declaration.max ?? 1)}" step="${declaration.kind === "int" ? 1 : 0.01}" value="${esc(rangeValue)}" ${mixed ? 'data-mixed="true"' : ""} ${fadeAttrs}></span>`;
       }
       const device = scope === "device" ? context.deviceForScope?.(id) : deviceForSeat(sourceSeat);
       const seatScoped = scope === "seat" || scope === "device";
@@ -438,44 +481,52 @@
       return `<${tag} class="${classes}" data-param-path="${esc(declaration.identity)}"${pulseAnchor}>${input}${modButton}</${tag}>${drawer}`;
     }
 
-    function declarationTree(scope, id, members, declarations, disabled) {
-      const roots = {branches: new Map(), leaves: []};
+    // The address tree: parameters and events sit together
+    // under their OSC path, in the manifest's one order. A node's children are
+    // its own entries and its sub-nodes, each where it first appears.
+    // `eventGate` is {disabled, reason} for the fire buttons alone. A Seat that
+    // is unbound or offline keeps its parameters editable (the values wait for
+    // whichever device binds next) but must not offer a fire button that puts a
+    // datagram on the wire for nobody; the reason shows once, above the tree.
+    function paramTree(scope, id, members, declarations, disabled, eventGate = {}) {
+      if (!declarations.length) return "";
+      const root = {branches: new Map(), children: []};
       for (const declaration of declarations) {
-        let node = roots;
+        let node = root;
         for (const segment of declaration.path || []) {
-          if (!node.branches.has(segment)) node.branches.set(segment, {branches: new Map(), leaves: []});
+          if (!node.branches.has(segment)) {
+            const branch = {name: segment, branches: new Map(), children: []};
+            node.branches.set(segment, branch);
+            node.children.push(branch);
+          }
           node = node.branches.get(segment);
         }
-        node.leaves.push(declaration);
+        node.children.push(declaration);
       }
       // Collapsed state is read once per render: a branch is open unless the
       // operator has pruned it (design-language §9). `<details>` does the
       // showing and hiding natively, so a toggle needs no re-render — only a
       // write to the store, which is what makes it survive the heartbeat.
       const collapsed = collapsedBranches();
-      const renderNode = (node, trail = []) => {
-        const leaves = node.leaves.map(declaration => paramControl(scope, id, members, declaration, disabled)).join("");
-        const branches = [...node.branches.entries()].map(([name, child]) => {
-          const path = [...trail, name];
-          const key = branchKey(scope, path);
-          const open = collapsed.has(key) ? "" : " open";
-          return `<details class="live-param-branch" data-param-branch="${esc(path.join("/"))}" data-branch-key="${esc(key)}"${open}><summary>${esc(name)}</summary><div class="live-param-branch-kids">${renderNode(child, path)}</div></details>`;
-        }).join("");
-        return leaves + branches;
-      };
-      return renderNode(roots);
-    }
-
-    function paramTree(scope, id, members, declarations, disabled) {
-      const parameters = declarations.filter(declaration => paramKind(declaration) !== "event");
-      const events = declarations.filter(declaration => paramKind(declaration) === "event");
-      const section = (kind, label, items) => items.length
-        ? `<section class="live-control-section live-control-section-${kind}"><h3>${label}</h3>${declarationTree(scope, id, members, items, disabled)}</section>`
-        : "";
-      // Events first (Bob, 2026-07-28): they are the panel's performative
-      // controls, and the Patch tab's manifest editor lists them in the same
-      // order, so authoring and playing read top-to-bottom the same way.
-      return section("events", "Events", events) + section("parameters", "Parameters", parameters);
+      // Entries precede sub-namespaces even when the first declaration at
+      // this path belongs to a child. Keep the manifest order within each set.
+      const renderNode = (node, trail = []) => [
+        ...node.children.filter(child => !child.children),
+        ...node.children.filter(child => child.children),
+      ].map(child => {
+        if (!child.children) {
+          const off = paramKind(child) === "event" && !!eventGate.disabled ? true : disabled;
+          return paramControl(scope, id, members, child, off);
+        }
+        const path = [...trail, child.name];
+        const key = branchKey(scope, path);
+        const open = collapsed.has(key) ? "" : " open";
+        return `<details class="live-param-branch" data-param-branch="${esc(path.join("/"))}" data-branch-key="${esc(key)}"${open}><summary><span class="live-param-branch-path">${trail.length ? `<span class="live-param-branch-parent">${esc(trail.join("/"))}/</span>` : ""}${esc(child.name)}</span></summary><div class="live-param-branch-kids">${renderNode(child, path)}</div></details>`;
+      }).join("");
+      const gated = eventGate.disabled && eventGate.reason &&
+        declarations.some(declaration => paramKind(declaration) === "event");
+      const note = gated ? `<p class="dim live-events-reason">${esc(eventGate.reason)}</p>` : "";
+      return `<section class="live-control-section live-control-section-tree">${note}${renderNode(root)}</section>`;
     }
 
     // The slider's fill and marker are painted by the wrapper from `--v`, so
@@ -490,6 +541,15 @@
       const position = Number.isFinite(span) && span !== 0
         ? (Number(input.value) - minimum) / span : 0;
       wrap.style.setProperty("--v", String(Math.min(1, Math.max(0, position))));
+    }
+
+    // The value box states what the wire carries (six figures, or the integer),
+    // so a readout written between renders must format like a render does
+    // (review L1). The range's own step would otherwise show seven figures.
+    function writeReadout(output, input) {
+      if (output?.tagName !== "OUTPUT") return;
+      const integer = output.dataset.integer === "true";
+      output.value = window.ValueBox ? window.ValueBox.format(input.value, integer) : input.value;
     }
 
     function fadeValueAt(input, elapsedMs) {
@@ -516,8 +576,7 @@
       input.value = value;
       syncFill(input);
       const control = input.closest(".live-param");
-      const output = control?.querySelector("output");
-      if (output) output.value = input.value;
+      writeReadout(control?.querySelector("output"), input);
       control?.classList.remove("automated");
       control?.querySelector(".live-param-glyph")?.remove();
       control?.querySelector(".live-param-marker")?.remove();
@@ -530,7 +589,7 @@
       fadeAnimationFrame = null;
       const inputs = [...boundRoot.querySelectorAll('[data-fade-anchor][data-automated="true"]')];
       if (!inputs.length) return;
-      const now = Date.now();
+      const now = hostNow();
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const reducedUpdateDue = now - lastReducedFadeUpdate >= 1000;
       let updated = false;
@@ -540,14 +599,23 @@
         const elapsed = Math.max(0, now - Number(input.dataset.fadeAnchor));
         const duration = Number(input.dataset.fadeDuration);
         const complete = elapsed >= duration;
+        if (input.dataset.fadeUnknown === "true") {
+          // Nothing to sample: the card pulses, then renders the destination
+          // the server stored when the fade was sent.
+          if (complete) {
+            input.removeAttribute("data-fade-anchor");
+            context.requestRender?.();
+            updated = true;
+          }
+          continue;
+        }
         if (reducedMotion && !reducedUpdateDue && !complete) continue;
         const value = fadeValueAt(input, Math.min(elapsed, duration));
         if (complete) finishFade(input, value);
         else {
           input.value = value;
           syncFill(input);
-          const output = control?.querySelector("output");
-          if (output) output.value = input.value;
+          writeReadout(control?.querySelector("output"), input);
         }
         updated = true;
       }
@@ -599,8 +667,14 @@
         if (!button) return;
         const controls = [...row.querySelectorAll("[data-event-field]")];
         controls.forEach(input => {
-          input.onfocus = () => context.setInteracting?.(true);
-          input.onblur = () => context.setInteracting?.(false);
+          // A typed field holds the render off so its value survives. The flip
+          // button of a toggle field keeps nothing a render could lose, and a
+          // clicked button stays focused, so it would hold renders off until
+          // the operator moved on (bug-6-focus-loss-rerender).
+          if (input.tagName !== "BUTTON") {
+            input.onfocus = () => context.setInteracting?.(true);
+            input.onblur = () => context.setInteracting?.(false);
+          }
           const keep = () => {
             eventDrafts.set(eventFieldKey(row, input.dataset.eventField), window.EventFields.read(input));
             eventInvalid.delete(eventFieldKey(row, input.dataset.eventField));
@@ -683,8 +757,13 @@
         // deferred reassertion also wins over a preceding pointerup's queued
         // release when focus moves immediately under a loaded browser.
         let pointerFocusing = false, keyboardFocused = false;
+        // A toggle is a button: its render is safe because the card restores
+        // focus to the replacement, and holding the guard for as long as it
+        // keeps focus stalls every card in the host (bug-6-focus-loss-rerender).
+        // Sliders, selects and text boxes keep it: a render mid-edit would
+        // drop the value being typed, or close an open list.
         input.onfocus = () => {
-          keyboardFocused = !pointerFocusing;
+          keyboardFocused = !pointerFocusing && !toggle;
           if (!keyboardFocused) return;
           context.setInteracting?.(true);
           setTimeout(() => {
@@ -720,8 +799,7 @@
         } else if (input.type === "range") {
           input.oninput = () => {
             syncFill(input);
-            const output = input.closest(".live-param")?.querySelector("output");
-            if (output?.tagName === "OUTPUT") output.value = input.value;
+            writeReadout(input.closest(".live-param")?.querySelector("output"), input);
             const now = performance.now();
             if (takingOver) return;
             if (now - last >= 33) { last = now; send(); }
@@ -786,7 +864,7 @@
           // operator was trying to open a drawer for.
           event.preventDefault();
           const key = button.dataset.genKey;
-          if (openDrawers.has(key)) openDrawers.delete(key);
+          if (openDrawers.has(key)) { openDrawers.delete(key); unsent.delete(key); }
           else openDrawers.add(key);
           context.requestRender?.();
         };
@@ -802,6 +880,17 @@
         const declaration = (state().live_controls?.declarations || [])
           .find(item => item.identity === identity) || {kind: "float", identity};
         const error = drawer.querySelector(".live-param-gen-error");
+        // A repaint rebuilt this drawer from its last valid draft. Put back
+        // what the operator had typed and the reason nothing was sent.
+        const held = unsent.get(key);
+        if (held) {
+          drawer.dataset.genKind = held.kind;
+          drawer.querySelector(".live-param-gen-fields").innerHTML = held.fields;
+          for (const tab of drawer.querySelectorAll("[data-gen-kind-tab]")) {
+            tab.setAttribute("aria-pressed", String(tab.dataset.genKindTab === held.kind));
+          }
+          if (error) error.value = held.message;
+        }
         // The kind used to live in a <select>; it is now the drawer's own
         // dataset, written by the tab row, so the compile path has one source
         // of truth whatever the chrome looks like.
@@ -816,13 +905,48 @@
         // Keep drafts across heartbeat renders: `onfocusin`/`onfocusout`
         // are not event-handler IDL attributes, so assigning them wired
         // nothing at all and this guard had never once run.
-        drawer.addEventListener("focusin", () => context.setInteracting?.(true));
+        //
+        // Only fields hold the guard. A button or checkbox keeps no draft a
+        // render could lose (drafts live in `drafts`), and a focused Apply
+        // button never blurs on its own: it held the guard for as long as the
+        // page stayed open, so a generator applied from there never reached
+        // the display until a reload (bug-1-slider-drag).
+        drawer.addEventListener("focusin", event => {
+          if (event.target.matches("button, input[type=checkbox], input[type=radio]")) return;
+          context.setInteracting?.(true);
+        });
         drawer.addEventListener("focusout", () => context.setInteracting?.(false));
 
         const compile = () => window.ParamGenerator.compile(drawer, declaration, currentKind());
+        // The fields as typed, ready to be put back: a field's value, check
+        // and selection live in properties, so write them into the copy's
+        // attributes first.
+        const snapshotFields = () => {
+          const fields = drawer.querySelector(".live-param-gen-fields");
+          const copy = fields.cloneNode(true);
+          const live = fields.querySelectorAll("input, select");
+          copy.querySelectorAll("input, select").forEach((node, index) => {
+            const source = live[index];
+            if (node.tagName === "SELECT") {
+              node.querySelectorAll("option").forEach((option, at) =>
+                option.toggleAttribute("selected", source.options[at].selected));
+            } else if (node.type === "checkbox" || node.type === "radio") {
+              node.toggleAttribute("checked", source.checked);
+            } else node.setAttribute("value", source.value);
+          });
+          return copy.innerHTML;
+        };
+        const hold = message => unsent.set(key, {
+          kind: currentKind(), fields: snapshotFields(), message,
+        });
         const refresh = () => {
           const args = compile();
-          if (!args) return null;
+          if (!args) {
+            hold(unsent.get(key)?.message || "");
+            return null;
+          }
+          unsent.delete(key);
+          if (error) error.value = "";
           drafts.set(key, args);
           // The display IS the preview now, so an edit redraws its trace. Only
           // the trace: the shape picker lives inside the same box, and
@@ -935,13 +1059,16 @@
         const apply = () => {
           const args = refresh();
           if (!args) {
-            if (error) error.value = "Those generator fields are incomplete.";
+            const message = "Those generator fields are incomplete.";
+            hold(message);
+            if (error) error.value = message;
             return;
           }
           if (error) error.value = "";
           context.sendAutomation?.({scope, id, name: identity, args});
         };
         const stop = () => {
+          unsent.delete(key);
           if (error) error.value = "";
           context.sendAutomation?.({
             scope, id, name: identity,
@@ -961,8 +1088,78 @@
       });
     }
 
+    // ---- keyboard focus across a repaint ---------------------------------
+    // A host repaints its controls wholesale, and a removed node takes keyboard
+    // focus with it: focus falls to the page and Tab starts again from the top.
+    // So remember the focused control by what it is (its card, its kind, the
+    // row or drawer it belongs to), and focus its replacement. Text-like fields
+    // are left out on purpose: they hold the render off while focused (a draft
+    // or a half-typed number would be lost), so a render never meets one, and
+    // their own focus handlers would take that guard again. A checkbox keeps
+    // nothing a render could lose, so it is restored like a button (review M2).
+    // Control, Remote and Patch Edit repaint through here (review M1).
+    const FOCUS_OWN = ["data-gen-toggle", "data-gen-key", "data-gen-kind-tab",
+      "data-gen-apply", "data-gen-stop", "data-add-param-segment",
+      "data-remove-param-segment", "data-replay-live", "data-open-device",
+      "data-identify-uid", "data-target-command", "data-choose-target",
+      "data-event-field", "data-param-lfo", "data-param-from-enabled"];
+    const FOCUS_CONTEXT = ["data-param-path", "data-gen-drawer",
+      "data-branch-key", "data-overflow-key", "data-command-key"];
+    const GUARDED_FIELD = "textarea, select, input:not([type=checkbox]):not([type=radio])";
+
+    function controlIdentity(element, scope) {
+      const parts = [element.tagName, element.classList[0] || ""];
+      for (const name of FOCUS_OWN) {
+        if (element.hasAttribute(name)) parts.push(`${name}=${element.getAttribute(name)}`);
+      }
+      for (let node = element; node && node !== scope; node = node.parentElement) {
+        for (const name of FOCUS_CONTEXT) {
+          if (node.hasAttribute(name)) parts.push(`${name}=${node.getAttribute(name)}`);
+        }
+      }
+      if (element.tagName === "SUMMARY") parts.push(element.textContent.trim());
+      return parts.join("|");
+    }
+
+    const cardKey = card => card
+      ? `${card.dataset.liveScope}:${card.dataset.liveId ?? "all"}` : "";
+    const cardOf = (root, key) => key === "" ? root
+      : [...root.querySelectorAll(".live-card")].find(card => cardKey(card) === key);
+    const twinsOf = (scope, tag, identity) =>
+      [...scope.querySelectorAll(tag)].filter(node => controlIdentity(node, scope) === identity);
+
+    function focusedControl(root) {
+      const active = document.activeElement;
+      if (!active || active === root || !root.contains(active)) return null;
+      if (active.matches(GUARDED_FIELD)) return null;
+      const card = active.closest(".live-card");
+      const identity = controlIdentity(active, card || root);
+      return {
+        card: cardKey(card), tag: active.tagName, identity,
+        nth: twinsOf(card || root, active.tagName, identity).indexOf(active),
+      };
+    }
+
+    function refocus(root, token) {
+      if (!token || (document.activeElement && document.activeElement !== document.body)) return;
+      const scope = cardOf(root, token.card);
+      if (!scope) return;
+      const twins = twinsOf(scope, token.tag, token.identity);
+      (twins[token.nth] || twins[0])?.focus({preventScroll: true});
+    }
+
+    // Replace `root`'s contents with `markup`, bind the new nodes, and hand
+    // keyboard focus to the replacement of whatever held it.
+    function repaint(root, markup, bind) {
+      const focused = focusedControl(root);
+      root.innerHTML = markup;
+      bind?.();
+      refocus(root, focused);
+    }
+
     return {
       tree: paramTree,
+      repaint,
       control: paramControl,
       bind: bindParams,
       refreshAnchors: refreshAutomationAnchors,

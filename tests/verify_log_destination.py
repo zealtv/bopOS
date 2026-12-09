@@ -279,6 +279,10 @@ def main():
                 page_errors = []
                 page.on("pageerror", lambda error: page_errors.append(str(error)))
                 page.on("dialog", lambda dialog: dialog.accept())
+                # These journeys inspect content using saved open-fold preferences.
+                page.add_init_script("""for (const name of ['logging', 'report']) {
+                    localStorage.setItem('bopos-fold:device.' + name, '1');
+                }""")
                 page.goto(base_url)
                 page.wait_for_function(
                     "uid => installation.devices?.[uid]?.online === true", arg=UID)

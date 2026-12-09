@@ -1,5 +1,6 @@
 import engine_service
 import provision_level
+import master_term
 
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import shlex
 
 
 import os, sys
-from time import sleep, monotonic_ns
+from time import sleep, monotonic, monotonic_ns
 from csv import reader
 from pyOSC3 import OSCServer, OSCClient, OSCMessage, OSCError, decodeOSC
 from sync_node import SyncState, EventScheduler
@@ -275,6 +276,23 @@ def resolve_version():
     return "unknown"
 
 
+def provision_report():
+    """Installed vs required provision level, or None when either can't be read.
+
+    The installed level is the root-owned marker `bopos update` writes; the
+    required one is this checkout's own requirement. Installed below required
+    means new Python is running against older root-owned pieces (contract 1.27).
+    """
+    try:
+        return {
+            "installed": provision_level.read_level(provision_level.MARKER),
+            "required": provision_level.read_level(
+                os.path.join(BOPOS_DIR, provision_level.REQUIREMENT)),
+        }
+    except (OSError, ValueError):
+        return None
+
+
 class NodeState:
     def __init__(self, argv=None):
         self.config = read_node_config()
@@ -301,6 +319,13 @@ class NodeState:
             if self.store.put("device_enabled", [int(self.device_enabled)]):
                 self.store.delete("device_muted")
         self.mute_all = False
+        # The last master this node heard, kept across reboots so a box set up
+        # over the network boots without one at that level (contract sec 4.1).
+        # None until the first master arrives: the engine keeps its own 1.0.
+        self.master = master_term.stored(self.store)
+        self.master_stored = self.master
+        self.master_changed_at = 0.0
+        self.master_flush = None
         self.elements = resolve_elements(self.store)
         self.groups = group_protocol.stored_group_ids(self.store.get("groups"))
         self.points = {}  # current /pt field: id -> (x, y, r, f); silence = hold
@@ -454,8 +479,7 @@ def _execute_fetch(uri, slot, state=None):
             ok, detail = False, str(error)
         finally:
             if stopped:
-                start_status = run_command(
-                    engine_service.command("start"))
+                start_status = start_engine()
                 if start_status != 0 or engine_alive() != 1:
                     ok = False
                     detail = "{}; failed to restart active patch engine".format(detail)
@@ -501,30 +525,71 @@ def queue_fetch(uri, slot, requester, reply_socket):
             fetch_worker.start()
 
 
+def start_engine(action="start", no_block=False):
+    """Start (or restart) the engine unit with the latest master stored first.
+
+    The launcher reads the stored master into the engine's run context, so a
+    master still waiting out its store delay is written now. The heartbeat is
+    woken so the new engine instance gets its context promptly.
+    """
+    flush_master()
+    status = run_command(engine_service.command(action, no_block=no_block))
+    hb_wake.set()
+    return status
+
+
+# While a running engine hasn't taken its context yet, try again this soon
+# rather than a whole heartbeat interval later.
+CONTEXT_RETRY_SECONDS = 1.0
+UNKNOWN_ENGINE_INSTANCE = ("unknown",)
+
+
+def engine_context_tick(state, delivered):
+    """One heartbeat's look at the engine: redeliver context to a new instance.
+
+    `delivered` is the engine instance that last took its context, or None.
+    An engine restarted between two beats is a new instance even though both
+    beats saw it alive, so it is compared by instance, not by a sampled 0.
+    Returns (the instance now delivered, or None; the wait before the next look).
+    """
+    if engine_alive() != 1:
+        return None, None
+    # An unreadable instance can't be compared: deliver once, as before,
+    # until the engine is next seen down.
+    instance = engine_service.instance() or UNKNOWN_ENGINE_INSTANCE
+    if delivered is not None and (instance == delivered
+                                  or instance is UNKNOWN_ENGINE_INSTANCE):
+        return delivered, None
+    # engine_alive() can lead PD actually binding its port, so a refusal is
+    # retried soon -- never let it escape this loop (that killed the heartbeat
+    # thread on a cold boot).
+    if deliver_engine_context(state):
+        return instance, None
+    return None, CONTEXT_RETRY_SECONDS
+
+
 def heartbeat_loop(state=None):
     state = state or node_state
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    context_delivered = False
+    delivered = None
+    next_beat = 0.0
     while True:
-        alive = engine_alive()
-        if alive == 1:
-            # The engine is (newly) ready: redeliver durable context that may
-            # have been sent (and dropped) while its port was still closed.
-            # engine_alive() can lead PD actually binding its port, so retry on
-            # later beats until the redelivery is accepted -- never let a refusal
-            # escape this loop (that killed the heartbeat thread on a cold boot).
-            if not context_delivered:
-                context_delivered = deliver_engine_context(state)
-        else:
-            context_delivered = False
-        try:
-            sock.sendto(build_heartbeat(state).getBinary(),
-                        (state.config.get("HB_TARGET") or "255.255.255.255", 5550))
-        except Exception as error:
-            print("WARNING: heartbeat send failed:", error)
-        hb_wake.wait(2.0 if state.id == -1 else 10.0)
-        hb_wake.clear()
+        delivered, retry = engine_context_tick(state, delivered)
+        now = monotonic()
+        interval = 2.0 if state.id == -1 else 10.0
+        # A context retry looks again soon, but the heartbeat keeps its own
+        # pace unless something woke the loop on purpose.
+        if now >= next_beat or hb_wake.is_set():
+            hb_wake.clear()
+            try:
+                sock.sendto(build_heartbeat(state).getBinary(),
+                            (state.config.get("HB_TARGET") or "255.255.255.255", 5550))
+            except Exception as error:
+                print("WARNING: heartbeat send failed:", error)
+            next_beat = now + interval
+        wait = max(0.0, next_beat - monotonic())
+        hb_wake.wait(min(wait, retry) if retry else wait)
 
 
 def selector_matches(selector, device_id, memberships=()):
@@ -762,8 +827,93 @@ def record_static_param(identity_str, spec, declaration):
         latest_static_params[identity_str] = (spec, declaration)
 
 
+MASTER_STORE_SECONDS = 1.0
+master_lock = threading.RLock()
+master_write_lock = threading.Lock()
+
+
+def hold_master(args, state=None):
+    """Remember the latest master; store it once it has been still a moment.
+
+    A fader drag or a fade sends many masters a second. Only a value that has
+    stood for MASTER_STORE_SECONDS reaches the SD card, and a repeat of the
+    stored value writes nothing. A finite value outside 0..1 is held clipped,
+    as the engine plays it.
+    """
+    state = state or node_state
+    value = master_term.value(args[0], clamp=True) if args else None
+    if value is None:
+        return False
+    with master_lock:
+        state.master = value
+        state.master_changed_at = monotonic()
+        if getattr(state, "master_flush", None) is None:
+            _arm_master_flush(state, MASTER_STORE_SECONDS)
+    return True
+
+
+def _arm_master_flush(state, delay):
+    timer = threading.Timer(delay, _settle_master, (state,))
+    timer.daemon = True
+    # Start before publishing: a reader of master_flush must never see an
+    # unstarted timer (join() would raise). The caller holds master_lock,
+    # which the callback needs, so the new timer can't run before this.
+    timer.start()
+    state.master_flush = timer
+
+
+def _settle_master(state):
+    with master_lock:
+        if getattr(state, "master_flush", None) is not threading.current_thread():
+            return  # a flush or a newer timer has taken over
+        quiet = monotonic() - getattr(state, "master_changed_at", 0.0)
+        if quiet < MASTER_STORE_SECONDS:
+            _arm_master_flush(state, MASTER_STORE_SECONDS - quiet)
+            return
+        state.master_flush = None
+    flush_master(state)
+
+
+def flush_master(state=None):
+    """Store the held master now if it differs from the stored one.
+
+    Called when it has settled, and before anything that restarts the engine
+    or stops the node, so a launch or the next boot reads the latest value.
+    The SD write happens outside master_lock, so the LAN thread never waits
+    on it.
+    """
+    state = state or node_state
+    with master_write_lock:
+        with master_lock:
+            timer = getattr(state, "master_flush", None)
+            if timer is not None and timer is not threading.current_thread():
+                timer.cancel()
+            state.master_flush = None
+            value = getattr(state, "master", None)
+            if value is None or value == getattr(state, "master_stored", None):
+                return True
+        if not state.store.put(master_term.STORE_KEY, [value]):
+            return False
+        with master_lock:
+            state.master_stored = value
+        return True
+
+
+def send_master_to_engine(state=None):
+    """Give a starting engine the held master; with none held, send nothing."""
+    state = state or node_state
+    with master_lock:
+        value = getattr(state, "master", None)
+        if value is None:
+            return True
+        msg = OSCMessage("/os/master")
+        msg.append(float(value), 'f')
+        # Under the lock, so a master relayed meanwhile can't be overtaken.
+        return send_to_engine(msg)
+
+
 def deliver_engine_context(state=None):
-    """Redeliver id, groups, and latest static params to a freshly-ready engine.
+    """Redeliver id, groups, master and latest static params to a ready engine.
 
     Idempotent full-state: harmless on the normal launch path (the engine also
     pulls /id via /config and gets launch-time run context), essential when the
@@ -781,6 +931,7 @@ def deliver_engine_context(state=None):
     if not create_manifest_modules(state):
         return False
     send_groups_to_engine(state)
+    send_master_to_engine(state)
     with param_replay_lock:
         pending = list(latest_static_params.items())
     for identity_str, (spec, declaration) in pending:
@@ -1140,6 +1291,17 @@ def apply_wifi_config(payload, reply_socket, requester, state=None):
             receipt(status, phase, observed)
         else:
             status, phase, observed = wifi_config.apply(payload, receipt=receipt)
+        if status == "ok":
+            # The applied receipt went out before the helper activated, and says
+            # what was asked for. Now that the helper has exited, tell the host
+            # what the node actually has (contract 1.27). Still under the lock,
+            # so a second push can't start activating while this reads status.
+            # A push that moved the link can leave no route to the host; the
+            # send then fails and the host asks again on its own terms.
+            try:
+                report_reply(reply_socket, requester, state)
+            except OSError as failure:
+                print("Wi-Fi outcome report dropped:", failure)
     return status == "ok"
 
 
@@ -1152,7 +1314,7 @@ def audio_config_reply(reply_socket, requester, status, phase, state=None):
 def _restart_audio_engine():
     if run_command(engine_service.command("stop")) != 0:
         return False
-    return run_command(engine_service.command("start")) == 0
+    return start_engine() == 0
 
 
 def _restore_config(path, existed, content, mode):
@@ -1285,6 +1447,7 @@ def report_reply(reply_socket, requester, state=None):
         uptime=uptime,
         git_rev=state.version,
         release=getattr(state, "release", None),
+        provision=provision_report(),
         update_model=state.update_model,
         groups=list(getattr(state, "groups", ())),
         device_enabled=bool(getattr(state, "device_enabled", True)),
@@ -1346,9 +1509,19 @@ def node_io(state=None):
                 sock.sendto(message.getBinary(),
                             (state.config.get('HB_TARGET', '255.255.255.255'), 5550))
 
+        def announce(io):
+            message = OSCMessage('/os/io')
+            message.append(state.uid, 's')
+            message.append(json.dumps(io), 's')
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                sock.sendto(message.getBinary(),
+                            (state.config.get('HB_TARGET', '255.255.255.255'), 5550))
+
         state.io_control = io_control.IOControl(
             state.uid, send_bridge, broadcast_error,
-            write_allowed=lambda: development_allowed('io-write', state))
+            write_allowed=lambda: development_allowed('io-write', state),
+            announce=announce)
     return state.io_control
 
 
@@ -1453,7 +1626,7 @@ def declared_param(identity):
         data, _error = manifest.load(patch_path)
         params = {}
         if data is not None:
-            for item in data.get("params", []):
+            for item in manifest.params_of(data):
                 params[manifest.qualify_param(item)] = item
         _declared_params.update(path=patch_path, mtime=mtime, params=params)
     return _declared_params["params"].get(identity)
@@ -1488,6 +1661,12 @@ def handle_lan_datagram(datagram, source, reply_socket, state=None):
                         return True
                     record_static_param(param_identity, spec, declaration)
                     return param_generator.apply(param_identity, spec, declaration)
+            if address == "/os/master":
+                # Hold and relay together, so an engine-start replay can't
+                # slip an older value in between.
+                with master_lock:
+                    hold_master(shaped_args, state)
+                    return relay_provided_term(*shaped)
             return relay_provided_term(*shaped)
     # Clock-sync ping omits the selector (always fleet-wide); offset is
     # per-device. Handled before the /os gate below.
@@ -1672,13 +1851,18 @@ def lan_listener_loop(state=None):
 
 
 def config_callback(path='', tags='', args='', source=''):
-    # Every engine asks /config after opening port 6661. Always return the
+    # An engine asks /config after opening port 6661 (contract sec 4.2; the
+    # SuperCollider reference does, and Pd's bopos~ doesn't yet, so the
+    # heartbeat's engine-instance check covers it). Always return the
     # authoritative resolved identity. Seat names and the legacy bopos.devices
     # export never mutate the OS hostname; that belongs only to the exact-UID
     # /os/hostname action.
     msg = OSCMessage("/id")
     msg.append(node_state.id, 'i')
     send_to_engine(msg)
+    # The engine started with the stored master in its run context; this
+    # gives it the held one, which may be newer.
+    send_master_to_engine(node_state)
     create_manifest_modules(node_state)
 
 
@@ -1844,11 +2028,13 @@ def request_power_action(action):
 
 
 def shutdown_callback(path='', tags='', args='', source=''):
+    flush_master()
     notify_engine("shutdown")
     print("SHUTDOWN!")
     return request_power_action("poweroff")
 
 def reboot_callback(path='', tags='', args='', source=''):
+    flush_master()
     notify_engine("reboot")
     print("REBOOTING")
     return request_power_action("reboot")
@@ -1903,10 +2089,9 @@ def switch_patch_callback(path='', tags='', args='', source=''):
         return {"status": "err", "phase": "stop-failed"}
     hb_wake.set()
     if not select(patch_name):
-        run_command(engine_service.command("start"))
-        hb_wake.set()
+        start_engine()
         return {"status": "err", "phase": "write-failed"}
-    if run_command(engine_service.command("start")) == 0 and engine_alive() == 1:
+    if start_engine() == 0 and engine_alive() == 1:
         print(f"Patch switch complete: {patch_name}")
         hb_wake.set()
         return {"status": "ok", "phase": "switched"}
@@ -1915,7 +2100,7 @@ def switch_patch_callback(path='', tags='', args='', source=''):
     run_command(engine_service.command("stop"))
     restored = bool(current) and select(current)
     if restored:
-        run_command(engine_service.command("start"))
+        start_engine()
     hb_wake.set()
     return {"status": "err", "phase": "start-failed" if restored else "restore-failed"}
 
@@ -1965,7 +2150,7 @@ def drop_assets_callback(path='', tags='', args='', source=''):
 def restart_engine_callback(path='', tags='', args='', source=''):
     notify_engine("restart-engine")
     print("RESTARTING ENGINE")
-    run_command(engine_service.command("restart", no_block=True))
+    start_engine("restart", no_block=True)
 
 
 def store_callback(path='', tags='', args='', source=''):
@@ -2070,8 +2255,27 @@ param_generator = paramgen.GeneratorEngine(
     lambda identity, args: relay_provided_term("/p/" + identity, args), sync_state)
 
 
+def terminate(signum, _frame):
+    """systemd's stop: store the latest master, then die as before.
+
+    The flush runs on its own thread with a short wait: the signal may land
+    while this (main) thread holds master_lock, and a stop must never hang.
+    """
+    try:
+        writer = threading.Thread(target=flush_master, daemon=True)
+        writer.start()
+        writer.join(2.0)
+    finally:
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+
 def exit_handler():
     print("exiting.  closing server...")
+    try:
+        flush_master()
+    except Exception as error:
+        print("WARNING: could not store master on exit:", error)
     event_scheduler.stop()
     param_generator.close()
     nodelog.close()
@@ -2108,6 +2312,7 @@ if __name__ == "__main__":
     # Persistent Device enabled is enforced as the helper comes up, before or
     # alongside the independently managed engine launch.
     enforce_mute(not output_enabled(node_state), node_state)
+    signal.signal(signal.SIGTERM, terminate)
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     threading.Thread(target=lan_listener_loop, daemon=True).start()
     while True:

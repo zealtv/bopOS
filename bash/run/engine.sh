@@ -62,6 +62,12 @@ BOPOS_RUN_ID="${BOPOS_RUN_ID:-fallback-$BOPOS_SEED}"
 BOPOS_VERSION="${BOPOS_VERSION:-unknown}"
 BOPOS_PATCH_FINGERPRINT="${BOPOS_PATCH_FINGERPRINT:-unknown}"
 BOPOS_GROUPS="${BOPOS_GROUPS:--1}"
+# Empty when the node has stored no master: the engine keeps its own 1.0.
+BOPOS_MASTER="${BOPOS_MASTER:-}"
+MASTER_SEND=""
+if [ -n "$BOPOS_MASTER" ]; then
+    MASTER_SEND="; bopos-master $BOPOS_MASTER"
+fi
 BOPOS_ASSETS="${BOPOS_ASSETS:-[]}"
 BOPOS_ASSETS_PD="${BOPOS_ASSETS_PD:-}"
 export BOPOS_ASSETS
@@ -71,6 +77,7 @@ echo "RUN ID: $BOPOS_RUN_ID"
 echo "VERSION: $BOPOS_VERSION"
 echo "PATCH FINGERPRINT: $BOPOS_PATCH_FINGERPRINT"
 echo "GROUPS: $BOPOS_GROUPS"
+echo "MASTER: ${BOPOS_MASTER:-none stored}"
 echo "ASSET SLOTS: $BOPOS_ASSETS"
 
 # Print the current active patch clearly
@@ -137,11 +144,11 @@ python3 "$BOPOS_DIR/python/audio_config.py" record-active \
 if [ "$ENGINE" = "pd" ]; then
     echo "------------------- Starting Pure Data..."
     # PUREDATA — run context lands on the bopos-context bus in the same launch
-    pd -nogui -jack -open "$PATCH_PATH/$ENTRYPOINT" -send "; bopos-context seed $BOPOS_SEED; bopos-context run-id $BOPOS_RUN_ID; bopos-context patch $ACTIVE_PATCH; bopos-context assets $BOPOS_ASSETS_PD; bopos-context version $BOPOS_VERSION; bopos-context patch-fingerprint $BOPOS_PATCH_FINGERPRINT; bopos-context groups $BOPOS_GROUPS" &
+    pd -nogui -jack -open "$PATCH_PATH/$ENTRYPOINT" -send "; bopos-context seed $BOPOS_SEED; bopos-context run-id $BOPOS_RUN_ID; bopos-context patch $ACTIVE_PATCH; bopos-context assets $BOPOS_ASSETS_PD; bopos-context version $BOPOS_VERSION; bopos-context patch-fingerprint $BOPOS_PATCH_FINGERPRINT; bopos-context groups $BOPOS_GROUPS$MASTER_SEND" &
     ENGINE_PID=$!
 else
     echo "------------------- Starting $ENGINE..."
-    BOPOS_ACTIVEPATCH=$ACTIVE_PATCH BOPOS_SEED=$BOPOS_SEED BOPOS_RUN_ID=$BOPOS_RUN_ID BOPOS_VERSION=$BOPOS_VERSION BOPOS_PATCH_FINGERPRINT=$BOPOS_PATCH_FINGERPRINT BOPOS_GROUPS="$BOPOS_GROUPS" BOPOS_ENGINE_PORT="${BOPOS_ENGINE_PORT:-6661}" "$ENGINE" "$PATCH_PATH/$ENTRYPOINT" &
+    BOPOS_ACTIVEPATCH=$ACTIVE_PATCH BOPOS_SEED=$BOPOS_SEED BOPOS_RUN_ID=$BOPOS_RUN_ID BOPOS_VERSION=$BOPOS_VERSION BOPOS_PATCH_FINGERPRINT=$BOPOS_PATCH_FINGERPRINT BOPOS_GROUPS="$BOPOS_GROUPS" BOPOS_MASTER="$BOPOS_MASTER" BOPOS_ENGINE_PORT="${BOPOS_ENGINE_PORT:-6661}" "$ENGINE" "$PATCH_PATH/$ENTRYPOINT" &
     ENGINE_PID=$!
 fi
 # Catch immediate exec/startup failures before publishing successful PID records.

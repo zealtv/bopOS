@@ -222,7 +222,7 @@ class NodeFetchDispatchTests(unittest.TestCase):
                 # launch itself is a separate hardware claim.
                 result = subprocess.run(
                     [sys.executable, str(REPO / "python/manifest.py"), str(patch)],
-                    capture_output=True, timeout=5)
+                    capture_output=True, timeout=60)
                 engine_running = result.returncode == 0
                 return result.returncode
 

@@ -171,6 +171,10 @@ def main():
                     else:
                         dialog.dismiss()
                 page.on("dialog", handle_dialog)
+                # These journeys inspect content using saved open-fold preferences.
+                page.add_init_script("""for (const name of ['patch']) {
+                    localStorage.setItem('bopos-fold:device.' + name, '1');
+                }""")
                 page.goto(base_url)
                 page.wait_for_selector("#ws-status.online")
                 page.wait_for_function(
@@ -253,15 +257,19 @@ def main():
                     installation.seats['4'] = {id: 4, name: 'Offline Seat', bound: 'offline-box'};
                     render();
                 }""")
-                for uid, reason in (("offline-box", "offline"), ("spare-box", "unassigned")):
+                for uid, note in (("offline-box", "Offline — the patch can't be updated until this device is back."),
+                                  ("spare-box", "Unbound — bind this device to a Seat before updating its patch.")):
                     page.click(f'#device-roster [data-uid="{uid}"]')
-                    check(reason + " device keeps a disabled action with reason",
+                    check(uid + " keeps a disabled action with an explanatory sentence",
                           page.locator("#fleet-patch-retry").is_disabled()
-                          and reason in page.locator("#patch-diagnostics .patch-target-note").inner_text().lower())
+                          and page.locator("#patch-diagnostics .patch-target-note").inner_text().strip() == note,
+                          page.locator("#patch-diagnostics .patch-target-note").inner_text())
                 check("simulated diagnostic action is disabled with reason", page.evaluate("""() => {
                     const root = document.createElement('div');
                     root.innerHTML = patchDiagnostics(installation.devices['sim-box']);
-                    return root.querySelector('#fleet-patch-retry').disabled && root.textContent.includes('simulated');
+                    return root.querySelector('#fleet-patch-retry').disabled
+                        && root.querySelector('.patch-target-note').textContent
+                           === 'Simulated device — only physical devices receive a patch update.';
                 }"""))
                 page.click(f'#device-roster [data-uid="{UID_A}"]')
                 screenshot_dir = os.environ.get("BOPOS_PUSH_SCREENSHOTS")

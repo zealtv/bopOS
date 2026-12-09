@@ -92,7 +92,7 @@ def load_manifest(path):
         validated, _error = patch_manifest.load(os.path.dirname(os.path.abspath(path)))
         if validated is None:
             return None, set()
-        identities = [patch_manifest.qualify_param(param) for param in validated.get("params", [])]
+        identities = [patch_manifest.qualify_param(param) for param in patch_manifest.params_of(validated)]
         return text, set(identities)
     except (OSError, ValueError, TypeError, KeyError, UnicodeEncodeError):
         return None, set()
@@ -102,7 +102,7 @@ def manifest_declarations(text):
     if text is None:
         return {}
     try:
-        params = json.loads(text).get("params", [])
+        params = patch_manifest.params_of(json.loads(text))
         return {patch_manifest.qualify_param(item): item for item in params}
     except (ValueError, TypeError, AttributeError):
         return {}
@@ -181,7 +181,7 @@ class ContractProtocol:
 class Device:
     def __init__(self, mac, hostname, device_id, version, unresponsive=False,
                  wired=False, engine_dead=False, ephemeral=False,
-                 release=None):
+                 release=None, provision=None):
         self.mac = mac
         self.hostname = hostname
         self.ephemeral = ephemeral
@@ -190,6 +190,9 @@ class Device:
         # Display version for /os/report; None simulates an older node that
         # does not report one (contract 1.26).
         self.release = release
+        # {"installed": n, "required": m} for /os/report; None simulates a node
+        # that doesn't report its provision levels (contract 1.27).
+        self.provision = provision
         self.unresponsive = unresponsive
         self.state = "booting"
         self.gain = 0.0
@@ -227,7 +230,7 @@ class Device:
         self.io_poll_rate = 10.0
         self.io_samples = 0
         self.wifi = ({"managed": False} if wired else {
-            "managed": True, "country": "GB", "active": "imager-net",
+            "managed": True, "active": "imager-net",
             "networks": [], "unmanaged": ["imager-net"]})
         self.last_hb = None
         self.last_command = "-"
@@ -237,6 +240,7 @@ class Device:
         self.rssi = random.randint(-70, -45)
         self.device_enabled = True
         self.mute_all = False
+        self.master = None  # held like a real node's (contract sec 4.1)
         self.output_enabled = True
         self.audio_config = {
             "card": "Simulated", "mixer_control": "Master",
@@ -443,7 +447,10 @@ class SimFleet:
 
     def promote_running(self, device):
         if device.state == "booting":
+            before = copy.deepcopy(device.io)
             self.create_manifest_modules(device)
+            if device.io != before:
+                self.send_io(device, '/os/io', [json.dumps(device.io)], self.args.target)
             self.set_state(device, "running")
 
     def create_manifest_modules(self, device):
@@ -534,6 +541,7 @@ class SimFleet:
             uptime=int(time.monotonic() - self.start_monotonic),
             git_rev=device.version,
             release=device.release,
+            provision=device.provision,
             update_model="ephemeral" if device.ephemeral else "persistent",
             groups=list(device.groups),
             device_enabled=bool(device.device_enabled),
@@ -736,7 +744,8 @@ class SimFleet:
                     existing = {row["ssid"] for row in device.wifi["networks"] if row["secret"]} | set(device.wifi["unmanaged"])
                     candidate = wifi_config.validate(json.loads(args[0]), existing)
                     names = {row["ssid"] for row in candidate["networks"]}
-                    device.wifi = {"managed": True, "country": candidate["country"],
+                    # A current node ignores a request's country and reports none.
+                    device.wifi = {"managed": True,
                                    "active": next(row["ssid"] for row in candidate["networks"] if row["enabled"]),
                                    "networks": [dict(row, secret=True) for row in wifi_config.metadata(candidate)["networks"]],
                                    "unmanaged": [name for name in device.wifi["unmanaged"] if name not in names]}
@@ -745,6 +754,8 @@ class SimFleet:
                     phase = "invalid"
             self.send_protocol_reply(source,
                 node_protocol.json_reply('/os/wifi-config', device.wifi, device.mac, status, phase))
+            if status == "ok":
+                self.send_report(device, source)  # the outcome after activation (1.27)
             return
         if member not in allowed or args:
             return
@@ -1231,13 +1242,16 @@ class SimFleet:
                         device,
                         f"mute_all={value} output={int(device.output_enabled)}")
             elif member == "master" and args:
-                # provided term (contract sec 4.1): a real node's OS layer
-                # routes this to the engine's named receive; the fake device
-                # has no engine, so delivery is just logged
+                # provided term (contract sec 4.1): a real node relays this to
+                # its engine and holds the latest for the next engine start;
+                # the fake device has no engine, so it holds and logs it
                 try:
-                    self.log(device, f"os/master {float(args[0]):g}")
+                    value = float(args[0])
                 except (TypeError, ValueError):
-                    pass
+                    continue
+                if 0.0 <= value <= 1.0:
+                    device.master = value
+                self.log(device, f"os/master {value:g}")
             elif member == "params":
                 builder = osc_message_builder.OscMessageBuilder(address="/os/params")
                 if self.manifest_text is not None:
@@ -1370,10 +1384,12 @@ def load_devices(args):
     first_ephemeral = len(identities) - args.ephemeral
     version = args.version
     releases = getattr(args, "release", None) or [None]
+    provisions = getattr(args, "provision", None) or [None]
     devices = [Device(mac, hostname, -1 if index >= first_unassigned else device_id,
                       version, index >= first_unresponsive, index >= first_wired,
                       index >= first_engine_dead, index >= first_ephemeral,
-                      release=releases[index % len(releases)])
+                      release=releases[index % len(releases)],
+                      provision=provisions[index % len(provisions)])
                for index, (mac, hostname, device_id) in enumerate(identities)]
     if getattr(args, 'io_config', None):
         with open(args.io_config) as source:
@@ -1427,6 +1443,11 @@ def parse_args():
                              "to devices in turn, for example "
                              "'1.0.0,1.0.0+dev.12.gabc1234,-'; '-' simulates a node "
                              "that does not report one (default: none report)")
+    parser.add_argument("--provision", default=None,
+                        help="comma-separated installed/required provision levels for "
+                             "/os/report, handed out to devices in turn, for example "
+                             "'2/2,1/2,-'; '-' simulates a node that does not report "
+                             "them (default: none report)")
     args = parser.parse_args()
     counts = (args.unresponsive, args.unassigned, args.wired, args.engine_dead, args.ephemeral)
     if args.devices < 0 or any(value < 0 or value > args.devices for value in counts):
@@ -1447,6 +1468,18 @@ def parse_args():
                         for part in args.release.split(",")]
         if any(part == "" for part in args.release):
             parser.error("--release values must be display versions or '-'")
+    if args.provision is not None:
+        provisions = []
+        for part in args.provision.split(","):
+            part = part.strip()
+            if part == "-":
+                provisions.append(None)
+                continue
+            match = re.fullmatch(r"(\d+)/(\d+)", part)
+            if match is None:
+                parser.error("--provision values must be installed/required levels or '-'")
+            provisions.append({"installed": int(match[1]), "required": int(match[2])})
+        args.provision = provisions
     return args
 
 

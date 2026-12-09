@@ -21,6 +21,11 @@ install -o root -g root -m 0755 "$SCRIPT_DIR/bopos" /usr/local/bin/bopos
 install -d -o root -g root -m 0755 /usr/local/lib/bopos
 install -o root -g root -m 0644 "$BOPOS_DIR/python/wifi_config.py" /usr/local/lib/bopos/wifi_config.py
 install -o root -g root -m 0755 "$BOPOS_DIR/systemd/bopos-set-wifi" /usr/local/sbin/bopos-set-wifi
+# bopOS no longer manages the Wi-Fi country (provision level 2). Remove the
+# cfg80211 setting that the level-1 helper wrote, so the kernel domain follows
+# the driver and the router again. The Imager's own cmdline.txt entry is not
+# bopOS's and stays.
+rm -f /etc/modprobe.d/bopos-wifi-country.conf
 "$SCRIPT_DIR/install-power-control.sh"
 "$SCRIPT_DIR/install-usb-automount.sh"
 "$SCRIPT_DIR/install-wifi-powersave.sh"

@@ -1,0 +1,97 @@
+/* The physical roster has two lines; diagnostics live in tips and detail. */
+.devices-tab { align-items: start; }
+.device-sidebar {
+  position: sticky;
+  top: calc(var(--app-header-height, 91px) + 45px + var(--installation-notice-height, 0px));
+  height: max(300px, calc(100dvh - var(--app-header-height, 91px) - 33px - var(--monitor-reserved-height, 45px) - var(--installation-notice-height, 0px) - 96px));
+  min-width: 0;
+}
+.device-sidebar > .section-head { display: block; }
+.device-roster-controls { flex-wrap: nowrap; margin-top: var(--space-3); }
+.device-filter { min-width: 0; flex: 1; }
+.device-filter select { min-width: 0; width: 100%; }
+.device-roster-list { flex: 1; min-height: 0; max-height: none; }
+.device-sidebar .fleet-actions { flex: none; margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--hairline); }
+/* The one action that takes the fleet down sits at the far end, apart from the three recoverable ones (danger rank). */
+.device-sidebar .fleet-actions [data-all="shutdown"] { margin-left: auto; }
+#device-roster .device-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  grid-template-rows: 20px 20px;
+  gap: 2px 8px;
+  padding: 10px 8px;
+  margin-bottom: 2px;
+}
+#device-roster .dot { grid-column: 1; grid-row: 1; box-shadow: none; }
+#device-roster .device-roster-name { grid-column: 2; grid-row: 1; white-space: nowrap; font-size: 13px; }
+#device-roster .device-binding-badge {
+  grid-column: 2;
+  grid-row: 2;
+  white-space: nowrap;
+  color: var(--dim) !important;
+  font-size: 11px;
+}
+.device-signal { grid-column: 3; grid-row: 1; justify-self: end; display: flex; align-items: end; gap: 2px; height: 16px; padding: 2px; }
+.device-signal i { width: 3px; background: var(--line); border-radius: 1px; }
+.device-signal i:nth-child(1) { height: 3px; }
+.device-signal i:nth-child(2) { height: 6px; }
+.device-signal i:nth-child(3) { height: 9px; }
+.device-signal i:nth-child(4) { height: 12px; }
+.device-signal i.filled { background: var(--dim); }
+.device-exception {
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--status-warn-border);
+  border-radius: 999px;
+  padding: 2px 5px;
+  color: var(--status-warn-text);
+  background: var(--status-warn-bg);
+  font-size: 11px;
+  line-height: 1.2;
+}
+#device-roster .device-exception-row { box-shadow: inset 3px 0 0 var(--status-warn-border); background: var(--status-warn-bg); }
+#device-roster .device-exception-row:hover { background: var(--warning-bg-hover); }
+#device-roster .device-row.selected { outline: 1px solid var(--accent); outline-offset: -1px; }
+@media(max-width: 860px) {
+  .device-sidebar { position: static; margin-top: var(--space-4); }
+}
+
+/* Device detail: one overview, followed by shared fold cards. */
+#detail { min-width: 0; }
+.device-summary-facts { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin-top: var(--space-3); font-size: 13px; }
+.device-patch-sentence { margin: var(--space-3) 0; overflow-wrap: anywhere; }
+.device-summary-actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-4); padding-top: var(--space-3); border-top: 1px solid var(--hairline); }
+.device-danger-actions { margin-left: auto; padding-left: var(--space-4); border-left: 1px solid var(--hairline); }
+#detail dl { overflow-wrap: anywhere; }
+@media(max-width: 560px) {
+  .device-danger-actions { margin-left: 0; border-left: 0; border-top: 1px solid var(--hairline); padding: var(--space-3) 0 0; width: 100%; }
+  .device-title { flex-wrap: wrap; gap: var(--space-2); }
+}
+.device-summary-facts .device-health:not(.online) { color: var(--status-warn-text); }
+@media(max-width: 520px) {
+  #device-summary .device-title { flex-direction: row; flex-wrap: nowrap; align-items: center; }
+  #device-summary .device-title h2 { min-width: 0; overflow-wrap: anywhere; }
+  #device-summary .device-enabled-control { display: grid; flex: none; width: auto; gap: var(--space-1); justify-items: end; }
+}
+
+/* Signal quality belongs to the dot; ordinary readings use legible body ink. */
+#detail .device-rssi[data-rssi-health] { color: var(--text); }
+#detail .device-rssi[data-rssi-health="good"]::before { background: var(--green); }
+#detail .device-rssi[data-rssi-health="marginal"]::before { background: var(--amber); }
+#detail .device-rssi[data-rssi-health="poor"]::before { background: var(--status-warn-text); }
+#detail .device-rssi[data-rssi-health="poor"], .device-patch-warning, .device-fault-row { color: var(--status-warn-text); }
+/* Standalone actions in the summary and the folds share one height: the row height on a
+   wide window, 32px on a phone (never less than the row height, which a touch screen
+   already raises). Buttons that sit beside a field keep that field's height instead. The I/O card
+   sets its own button height (device-io.css), so this rule skips it. */
+#detail { --detail-action-h: var(--row-h); }
+@media(max-width: 520px) { #detail { --detail-action-h: max(var(--row-h), 32px); } }
+#detail :is(.device-summary-actions, .device-enabled-control, .section-head, .patch-remediation, .wifi-unmanaged):not(.device-io *) button {
+  min-height: var(--detail-action-h);
+  padding: var(--pad-control);
+}

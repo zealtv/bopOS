@@ -83,7 +83,7 @@ manual fallback, and first-device checks.
 **System**
 
 - [How bopOS works](docs/ARCHITECTURE.md) — the architecture in ten minutes
-- [Port map](docs/PORTS.md) — every UDP port on one page
+- [Port map](docs/PORTS.md) — every port on one page
 - [OSC contract](docs/OSC-CONTRACT.md) — the ratified wire protocol
   (normative)
 - [OSC quick reference](docs/OSC-REFERENCE.md) — every message, complete

@@ -412,6 +412,67 @@ def run(page, base_url, fleet_log_path, state_path, mixed):
     page.click(DRAWER + " [data-gen-stop]")
     page.click(DRAWER + ' [data-gen-kind-tab="lfo"]')
 
+    # --- an Apply that sent nothing says so, and keeps saying so (review M3) ---
+    # The next heartbeat repaints the drawer. The error and the half-typed
+    # field are not in any draft, so they used to vanish: nothing told the
+    # operator why the row was not automated.
+    period = DRAWER + ' [data-param-lfo="period"]'
+    error = DRAWER + " .live-param-gen-error"
+    page.fill(period, "")
+    page.click(DRAWER + " [data-gen-apply]")
+    check(f"[{label}] an incomplete Apply states why nothing was sent",
+          "incomplete" in page.locator(error).inner_text())
+    page.evaluate("s => { document.querySelector(s).dataset.renderProbe = '1'; }", DRAWER)
+    try:
+        page.wait_for_function(
+            "s => { const e = document.querySelector(s); return !!e && !e.dataset.renderProbe; }",
+            arg=DRAWER, timeout=6000)
+        repainted = True
+    except Exception:  # noqa: BLE001 -- a hold that never lets go fails the check below
+        repainted = False
+    check(f"[{label}] a heartbeat repainted the drawer", repainted)
+    check(f"[{label}] the incomplete error survives that repaint",
+          "incomplete" in page.locator(error).inner_text(),
+          repr(page.locator(error).inner_text()))
+    check(f"[{label}] the cleared field stays cleared after the repaint",
+          page.input_value(period) == "", repr(page.input_value(period)))
+    page.fill(period, "2")
+    page.click(DRAWER + " [data-gen-apply]")
+    check(f"[{label}] a complete Apply clears the error",
+          page.locator(error).inner_text() == "")
+    page.click(DRAWER + " [data-gen-stop]")
+
+    # The same root cause undid a loop's "remove segment" down to one row.
+    page.click(DRAWER + ' [data-gen-kind-tab="loop"]')
+    rows = DRAWER + " [data-param-segment]"
+    page.wait_for_function("s => document.querySelectorAll(s).length >= 2", arg=rows)
+    before_rows = page.locator(rows).count()
+    page.click(DRAWER + " [data-remove-param-segment]")
+    page.evaluate("s => { document.querySelector(s).dataset.renderProbe = '1'; }", DRAWER)
+    try:
+        page.wait_for_function(
+            "s => { const e = document.querySelector(s); return !!e && !e.dataset.renderProbe; }",
+            arg=DRAWER, timeout=6000)
+    except Exception:  # noqa: BLE001
+        pass
+    check(f"[{label}] a loop's removed segment stays removed after a repaint",
+          page.locator(rows).count() == before_rows - 1,
+          f"{before_rows} rows before, {page.locator(rows).count()} after")
+    page.click(DRAWER + ' [data-gen-kind-tab="lfo"]')
+
+    # --- a readout written mid-drag uses the value box's format (review L1) ---
+    # A value box states six significant figures. The drag path wrote the
+    # range's own text, so a fine step read longer than a render would. The
+    # value stays inside the range, so the wire sees an ordinary write.
+    readout = page.evaluate("""s => {
+        const range = document.querySelector(s);
+        range.step = 'any'; range.value = '0.123456789';
+        range.dispatchEvent(new Event('input', {bubbles: true}));
+        return range.closest('.live-param').querySelector('output').value; }""",
+        ALL_DENSITY)
+    check(f"[{label}] a dragged readout is the value box's six figures",
+          readout == "0.123457", repr(readout))
+
     # --- a second click on the ∿ icon closes the drawer and stops nothing ---
     page.click(MOD_ICON)
     check(f"[{label}] the ∿ icon closes the drawer again",

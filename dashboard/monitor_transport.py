@@ -26,8 +26,9 @@ CORE_BYTES = 512 * 1024
 SNAPSHOT_BYTES = 4 * 1024 * 1024
 TOTAL_CORE_BYTES = 8 * 1024 * 1024
 SEND_TIMEOUT = 2
-SNAPSHOTS = {'state', 'distribution', 'show', 'show_warnings', 'show_playback'}
+SNAPSHOTS = {'state', 'distribution', 'show', 'show_warnings', 'show_playback', 'observed_points'}
 CLASSES = {'sync', 'heartbeat', 'points'}
+SOURCES = {'devices', 'input'}
 
 
 def encode(value):
@@ -39,7 +40,7 @@ def traffic_class(address):
         return 'sync'
     if address == '/hb':
         return 'heartbeat'
-    if address == '/pt' or address.startswith('/pt/'):
+    if address in {'/pt', '/point'} or address.startswith(('/pt/', '/point/')):
         return 'points'
     return 'ordinary'
 
@@ -53,14 +54,16 @@ def selection(data):
     result = {'generation': generation}
     for name, limit, length in (('directions', 2, 3), ('uids', 16, 128),
                                  ('include', 16, 128), ('exclude', 16, 128),
-                                 ('classes', 3, 16)):
+                                 ('classes', 3, 16), ('sources', 2, 16)):
         values = data.get(name, [])
         if (not isinstance(values, list) or len(values) > limit
                 or any(not isinstance(v, str) or not v or len(v) > length for v in values)):
             raise ValueError('Invalid capture %s.' % name)
-        result[name] = set(values) if name in {'directions', 'uids', 'classes'} else values
+        result[name] = set(values) if name in {'directions', 'uids', 'classes', 'sources'} else values
     if result['directions'] - {'in', 'out'} or result['classes'] - CLASSES:
         raise ValueError('Invalid capture direction or traffic class.')
+    if result['sources'] - SOURCES:
+        raise ValueError('Invalid capture source.')
     if any(not p.startswith('/') for p in result['include'] + result['exclude']):
         raise ValueError('Address prefixes must start with /.')
     for name in ('map', 'clock'):
@@ -211,6 +214,9 @@ class Client:
         self.visual.pop(('clock_summary', None), None)
         self.stats = {channel: Counter() for channel in self.stats}
         self.rates = {'in': Counter(), 'out': Counter()}
+        # Rates divide by the time since this moment; leaving the old start
+        # made the first chip rate after a change read low.
+        self.last_summary = time.monotonic()
         self.dirty = True
         self.send_core({'type': 'capture_status', 'data': {'generation': new['generation']}})
         return True
@@ -442,20 +448,29 @@ class MonitorTransport:
                     (self.dashboard.state.seat_for_uid(uid) or {}).get('groups', [])}
         return set()
 
-    def tap(self, direction, address, args, peer, route=None, uid=None):
+    def tap(self, direction, address, args, peer, route=None, uid=None,
+            origin=None, outcome=None):
+        """origin 'input' marks an outside-app message on the input port;
+        outcome says what the dashboard did with it (1-design prototype)."""
         clients = [c for c in self.clients if direction in c.selection['directions'] and not c.closed]
         if not clients:
             return
         kind = traffic_class(address)
-        recipients = self.recipients(direction, address, args, route, uid)
+        recipients = (set() if origin == 'input'
+                      else self.recipients(direction, address, args, route, uid))
         matching = []
         now = time.monotonic()
         for client in clients:
             chosen, counts = client.selection, client.stats[direction]
-            client.rates[direction][kind] += 1
-            if not recipients:
+            # Chip rates count what the Source filter keeps (a class the chips
+            # leave unticked still shows its rate), so they match the console.
+            source_hidden = (direction == 'in' and chosen['sources']
+                             and ('input' if origin == 'input' else 'devices') not in chosen['sources'])
+            if not source_hidden:
+                client.rates[direction][kind] += 1
+            if not recipients and origin != 'input':
                 counts['unattributed'] += 1
-            if ((kind != 'ordinary' and kind not in chosen['classes'])
+            if (source_hidden or (kind != 'ordinary' and kind not in chosen['classes'])
                     or (chosen['uids'] and not chosen['uids'].intersection(recipients))
                     or (chosen['include'] and not any(address.startswith(p) for p in chosen['include']))
                     or any(address.startswith(p) for p in chosen['exclude'])):
@@ -495,6 +510,22 @@ class MonitorTransport:
                 'recipient_count': len(recipients)}
         if route:
             data['route'] = str(route)[:32]
+        # Every added field is bounded: the loop below can shrink only the
+        # argument preview and the address.
+        if origin:
+            data['origin'] = str(origin)[:16]
+            if outcome:
+                data['outcome'] = {
+                    'kind': str(outcome.get('kind', ''))[:16],
+                    **({'reason': str(outcome['reason'])[:256]} if 'reason' in outcome else {}),
+                    **({'address': str(outcome['address'])[:256]} if 'address' in outcome else {}),
+                    **({'note': str(outcome['note'])[:128]} if 'note' in outcome else {}),
+                    **({'clamps': [str(clamp)[:128] for clamp in outcome['clamps'][:4]]}
+                       if outcome.get('clamps') else {})}
+        elif direction == 'in' and len(recipients) == 1:
+            uid = next(iter(recipients))
+            if len(uid) <= 128:
+                data['uid'] = uid  # lets the browser name the device
         row = {'type': 'osc_' + direction, 'data': data}
         while True:
             if omitted or omitted_values:
@@ -525,6 +556,11 @@ class MonitorTransport:
     async def run(self):
         while True:
             await asyncio.sleep(TICK)
+            observed = getattr(self.dashboard.osc, 'observed_points', None)
+            update = observed.take_update() if observed is not None else None
+            if update is not None:
+                for client in tuple(self.clients):
+                    client.send_core({'type': 'observed_points', 'data': update})
             updates, self.updates = self.updates, OrderedDict()
             for uid, device in updates.items():
                 if self.dashboard.state.devices.get(uid) is not device:

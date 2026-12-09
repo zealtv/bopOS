@@ -9,29 +9,41 @@ from collections import deque
 import copy
 import json
 import threading
+import time
 
 from pyOSC3 import OSCMessage
 import io_protocol
 import node_protocol
 
 BRIDGE_REPLY_TIMEOUT_SECONDS = 3.0
+ANNOUNCEMENT_INTERVAL_SECONDS = 1.0
 
 
 class IOControl:
     def __init__(self, uid, send_bridge, broadcast_error, timer_factory=None,
-                 write_allowed=None):
+                 write_allowed=None, announce=None):
         self.uid = uid
         self.send_bridge = send_bridge
         self.broadcast_error = broadcast_error
+        # Unsolicited `/os/io`: announce immediately after a quiet second,
+        # otherwise coalesce changes to the latest registry on one timer.
+        self.announce = announce or (lambda io: None)
         self.lock = threading.RLock()
         self.io = io_protocol.empty_io()
         self.pending = {'scan': deque(), 'write': deque()}
         self.timeouts = {}
         self.timer_factory = timer_factory or threading.Timer
         self.write_allowed = write_allowed or (lambda: True)
+        self.last_announcement = None
+        self.announcement_timer = None
+        self.closed = False
 
     def close(self):
         with self.lock:
+            self.closed = True
+            if self.announcement_timer is not None:
+                self.announcement_timer.cancel()
+                self.announcement_timer = None
             for timer in self.timeouts.values():
                 timer.cancel()
             self.timeouts.clear()
@@ -44,6 +56,34 @@ class IOControl:
 
     def refresh(self):
         self.send_bridge('/io/report', [])
+
+    def _announce(self):
+        self.last_announcement = time.monotonic()
+        try:
+            self.announce(copy.deepcopy(self.io))
+        except OSError as failure:
+            print('IO announcement dropped:', failure)
+
+    def _announce_pending(self):
+        with self.lock:
+            # A cancelled callback may already be waiting for this lock.
+            if self.closed:
+                return
+            self.announcement_timer = None
+            self._announce()
+
+    def _registry_changed(self):
+        if self.closed or self.announcement_timer is not None:
+            return
+        remaining = (0.0 if self.last_announcement is None else
+                     self.last_announcement + ANNOUNCEMENT_INTERVAL_SECONDS - time.monotonic())
+        if remaining <= 0:
+            self._announce()
+        else:
+            timer = self.timer_factory(remaining, self._announce_pending, args=())
+            timer.daemon = True
+            self.announcement_timer = timer
+            timer.start()
 
     def _reply(self, kind, job, error=None):
         payload, reply_socket, requester = job
@@ -149,9 +189,12 @@ class IOControl:
         with self.lock:
             if address in ('/io/scanned', '/io/registry') and len(args) == 1:
                 try:
-                    self.io = io_protocol.validate_io(json.loads(args[0]))
+                    observed = io_protocol.validate_io(json.loads(args[0]))
                 except (ValueError, TypeError):
                     return
+                changed, self.io = observed != self.io, observed
+                if changed:
+                    self._registry_changed()
                 if address == '/io/scanned' and self.pending['scan']:
                     self._finish('scan')
             elif address == '/io/written' and len(args) == 2:

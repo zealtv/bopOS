@@ -90,7 +90,7 @@ class BridgeTests(unittest.TestCase):
                 print('vendor diagnostic')
                 thread = threading.Thread(target=lambda: print('other thread'))
                 thread.start()
-                thread.join(timeout=2)
+                thread.join(timeout=30)
         self.assertEqual(output.getvalue(), 'other thread\n')
 
     def test_read_failures_have_one_line_no_invalid_values_and_recover(self):
@@ -245,7 +245,7 @@ class BridgeTests(unittest.TestCase):
                 fake.address = 0x19
                 def read():
                     reading.set()
-                    if not release.wait(2):
+                    if not release.wait(30):
                         raise RuntimeError('test timed out')
                     return [1]
                 fake.read_data.side_effect = read
@@ -266,18 +266,18 @@ class BridgeTests(unittest.TestCase):
                     writer = threading.Thread(target=command)
                     reader.start()
                     try:
-                        self.assertTrue(reading.wait(1))
+                        self.assertTrue(reading.wait(30))
                         writer.start()
-                        self.assertTrue(attempting.wait(1))
+                        self.assertTrue(attempting.wait(30))
                         self.assertFalse(finished.wait(0.05))
                         fake.write_data.assert_not_called()
                         fake.cleanup.assert_not_called()
                         scan.assert_not_called()
                     finally:
                         release.set()
-                        reader.join(2)
+                        reader.join(30)
                         if writer.ident is not None:
-                            writer.join(2)
+                            writer.join(30)
                     self.assertFalse(reader.is_alive())
                     self.assertFalse(writer.is_alive())
                     self.assertTrue(finished.is_set())

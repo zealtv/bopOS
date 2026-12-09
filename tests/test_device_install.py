@@ -75,6 +75,21 @@ class DeviceInstallTests(unittest.TestCase):
             self.assertIn('/usr/bin/systemctl ' + action + ' bopos-engine.service', sudoers)
         self.assertNotIn('bopos-engine*', sudoers)
 
+    def test_provision_level_2_retires_the_wifi_country_setting(self):
+        # Level 2 reinstalls the helper that no longer sets the domain, and removes
+        # the modprobe file the level-1 helper wrote. cmdline.txt is the Imager's.
+        self.assertGreaterEqual(int(self.read('systemd/provision-level')), 2)
+        provision = self.read('bash/provision.sh')
+        self.assertLess(provision.index('/usr/local/sbin/bopos-set-wifi'),
+                        provision.index('/etc/bopos/provision-level'))
+        for script in ('bash/provision.sh', 'bash/update.sh', 'systemd/bopos-set-wifi'):
+            # Comments may explain what is left alone; commands must not touch it.
+            text = '\n'.join(line for line in self.read(script).splitlines()
+                             if not line.lstrip().startswith('#'))
+            self.assertNotIn('cmdline', text, script)
+            self.assertNotIn('iw reg', text, script)
+            self.assertNotIn('regdom', text.replace('cfg80211', ''), script)
+
     def test_audio_start_reads_device_config_and_waits_for_card(self):
         start = self.read("bash/run/engine.sh")
         self.assertIn('source "$BOPOS_DIR/bopos.config"', start)

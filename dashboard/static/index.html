@@ -17,11 +17,19 @@
       href="/css/installation-notice.css"
     />
     <link rel="stylesheet" href="/css/wifi-networks.css" />
+    <link rel="stylesheet" href="/css/dashboard-devices.css" />
     <link rel="stylesheet" href="/css/performance.css" />
     <link rel="stylesheet" href="/css/device-io.css" />
     <link rel="stylesheet" href="/css/module-panels.css" />
     <link rel="stylesheet" href="/css/osc-reference.css" />
     <link rel="stylesheet" href="/css/settings-tab.css" />
+    <link rel="stylesheet" href="/css/foundations.css" />
+    <link rel="stylesheet" href="/css/fold.css" />
+    <link rel="stylesheet" href="/css/tip.css" />
+    <link rel="stylesheet" href="/css/seats-map.css" />
+    <link rel="stylesheet" href="/css/manifest-editor.css" />
+    <script src="/js/fold.js"></script>
+    <script src="/js/tip.js"></script>
     <script src="/js/device-io.js"></script>
   </head>
   <body>
@@ -53,28 +61,14 @@
         ><output id="performance-warning" role="status" aria-live="polite" hidden></output></div
       ><span class="app-header-spacer" aria-hidden="true"></span
       ><div class="app-health"><span id="online-count">0 / 0 online</span><span id="ws-status" class="offline">disconnected</span></div
-      ><label class="theme-control"
-        ><span>theme</span
-        ><select id="theme-select" aria-label="Theme"
-          ><option value="system">System</option
-          ><option value="light">Light</option
-          ><option value="dark">Dark</option></select
-        ></label
-      ></header
-    >
-    <!-- Global controls: authored here so their handlers bind at parse time, then
-       relocated into the Monitor dock's Globals panel by monitor.js. -->
-    <div id="global-controls" class="monitor-globals" hidden>
-      <div class="monitor-globals-audio">
-        <label id="master-control"
-          >master <input id="master" type="range" min="0" max="1" step="0.01" /><output id="master-out">100%</output></label
-        >
-        <label id="event-lead-control"
-          >event lead · ms <input id="event-lead-ms" type="number" min="0" max="10000" step="50" value="500" data-integer="true"
-        /></label>
+      ><div id="global-controls" class="header-audio">
+        <label id="master-control">master
+          <input id="master" type="range" min="0" max="1" step="0.01" />
+          <output id="master-out">100%</output>
+        </label>
+        <button id="mute-all" class="danger">MUTE ALL</button>
       </div>
-      <button id="mute-all" class="danger">MUTE ALL</button>
-    </div>
+    </header>
     <div class="primary-tabs">
       <nav id="primary-tabs" class="primary-tab-list" aria-label="bopOS views" role="tablist">
         <button id="tab-button-show" role="tab" aria-controls="tab-show" aria-selected="true" data-tab="show">Show</button>
@@ -106,22 +100,31 @@
            <section> per card inside the grid below, and `js/control-column.js`
            builds everything inside a card — nothing in there is addressed by id.
 
-           The strip carries the tab-scoped `+ card` action. -->
+           The strip carries the tab-scoped `✛ card` action. -->
         <div class="control-tab-strip">
-          <button type="button" id="control-add-column" class="add-column">+ card</button>
+          <button type="button" id="control-add-column" class="add-column">✛ card</button>
         </div>
         <div id="control-column-host"></div>
       </section>
       <section id="tab-seats" class="tab-panel seats-tab" role="tabpanel" aria-labelledby="tab-button-seats" data-tab-panel="seats" hidden>
-        <section id="spatial-section">
-          <div class="section-head"
-            ><h2>Seats</h2
-            ><span class="dim spatial-dimensions"
-              >room <input id="room-w" type="number" min="1" max="1000" step="0.5" /> ×
-              <input id="room-d" type="number" min="1" max="1000" step="0.5" /> m · origin
-              <input id="origin-x" type="number" min="0" step="0.1" />, <input id="origin-y" type="number" min="0" step="0.1" /></span
-          ></div>
+        <section class="seats-strip">
+          <div class="section-head spatial-head">
+            <h2 class="title-tab">Seats</h2>
+            <div class="spatial-dimensions">
+              <label for="room-w">Room width (m)<input id="room-w" type="number" min="1" max="1000" step="0.5" /></label>
+              <label for="room-d">Room depth (m)<input id="room-d" type="number" min="1" max="1000" step="0.5" /></label>
+              <label for="origin-x">Origin X (m)<input id="origin-x" type="number" min="0" step="0.1" /></label>
+              <label for="origin-y">Origin Y (m)<input id="origin-y" type="number" min="0" step="0.1" /></label>
+            </div>
+          </div>
           <div id="point-toolbar">
+            <div id="point-driver" data-driver="seats">
+              <span class="label-section">Points</span>
+              <strong id="point-driver-name">Seats</strong>
+              <span id="point-driver-detail"></span>
+              <span id="point-driver-paused" hidden>Seats points paused</span>
+              <button id="point-take-over" hidden>Take over</button>
+            </div>
             <button id="point-add">Add point</button>
             <label class="seat-names-toggle"><input id="seat-device-names" type="checkbox" /> Device names</label>
             <div id="point-list" aria-label="Points"></div>
@@ -148,38 +151,56 @@
                 ><label>x speed <input id="point-vx" type="number" step="0.1" /> m/s</label
                 ><label>y speed <input id="point-vy" type="number" step="0.1" /> m/s</label></span
               >
-              <button id="point-delete" class="danger">Delete</button>
+              <button id="point-delete" class="btn-danger">Delete</button>
             </div>
           </div>
+        </section>
+        <div class="seats-work">
+        <section id="spatial-section">
           <div id="group-map-bar" hidden>
             <div id="group-map-legend" aria-label="Visible Seat groups"></div>
             <button id="group-view-clear">Clear group view</button>
           </div>
           <p id="group-map-message" class="group-map-message" role="status" hidden></p>
           <svg id="spatial"></svg>
+          <div class="seat-map-footer">
+            <div id="seat-tray" class="seat-map-tray" role="group" aria-label="Unplaced Seats">
+              <span class="label-section">Unplaced<b class="seat-map-count">0</b></span>
+              <div class="seat-map-chips"></div>
+            </div>
+            <div class="seat-map-controls" role="group" aria-label="Map zoom">
+              <button id="map-zoom-out" type="button" aria-label="Zoom out">−</button>
+              <button id="map-zoom-in" type="button" aria-label="Zoom in">+</button>
+              <button id="map-fit" type="button">Fit</button>
+            </div>
+          </div>
         </section>
+        <div id="seats-divider" class="seats-divider" role="separator" aria-orientation="vertical" aria-label="Map width" tabindex="0"></div>
         <aside class="seat-sidebar">
           <div id="seat-sidebar-tabs" class="sidebar-tabs" role="tablist" aria-label="Seat workspace objects">
             <button id="seat-sidebar-tab" role="tab" aria-selected="true" aria-controls="seat-sidebar-panel">Seats</button>
             <button id="group-sidebar-tab" role="tab" aria-selected="false" aria-controls="group-sidebar-panel">Groups</button>
           </div>
           <div id="seat-sidebar-panel" role="tabpanel" aria-labelledby="seat-sidebar-tab">
-            <div class="section-head"><h2>Seats</h2><button id="seat-add">Create seat</button></div>
+            <div class="seat-list-pane">
+            <div class="section-head"><h2>Seats</h2><button id="seat-add" class="btn-primary">Create seat</button></div>
             <label class="seat-roster-filter"
               >Filter Seats <input id="seat-roster-filter" type="text" placeholder="Names beginning with…"
             /></label>
             <div id="assigned" class="seat-roster-list"></div>
             <p id="seat-roster-filter-empty" class="dim" hidden>No Seat names begin with this filter.</p>
+            </div>
             <div id="seat-detail"><p class="dim">Select a Seat on the map or in the list.</p></div>
           </div>
           <div id="group-sidebar-panel" role="tabpanel" aria-labelledby="group-sidebar-tab" hidden>
             <div class="section-head"
               ><div><h2>Groups</h2><small id="groups-summary" class="dim">0 shown · 0 total</small></div
-              ><button id="group-create">Create group</button></div
+              ><button id="group-create" class="btn-primary">Create group</button></div
             >
             <div id="groups-content"></div>
           </div>
         </aside>
+        </div>
       </section>
       <section
         id="tab-devices"
@@ -189,18 +210,19 @@
         data-tab-panel="devices"
         hidden
       >
-        <section id="wifi-panel" aria-labelledby="wifi-title">
-          <div class="section-head"
-            ><h2 id="wifi-title">Wi-Fi networks</h2
-            ><label
-              >Country
-              <select id="wifi-country" aria-label="Wi-Fi country"></select></label
-          ></div>
+        <details id="wifi-panel" class="fold fold-card" data-fold="devices.wifi" aria-labelledby="wifi-title">
+          <summary class="fold-head fold-head-wrap">
+            <span class="fold-warn" role="img" aria-label="warning" hidden>⚠</span>
+            <span class="fold-title" id="wifi-title">Wi-Fi networks</span>
+            <span class="fold-summary" id="wifi-summary"></span>
+          </summary>
+          <div class="fold-body">
           <p id="wifi-order-note">Order sets preference when reconnecting. A device stays on a working network even if a preferred network returns. Disabled networks stay saved, with automatic connection turned off.</p>
           <div id="wifi-networks"></div>
           <output id="wifi-warning" aria-live="polite"></output>
           <footer><button id="wifi-add">+ Add network</button><button id="wifi-send">Send to all devices</button></footer>
-        </section>
+          </div>
+        </details>
         <dialog id="wifi-confirm" aria-labelledby="wifi-confirm-warning"
           ><p id="wifi-confirm-warning"></p
           ><form method="dialog"
@@ -209,7 +231,7 @@
         >
         <aside class="device-sidebar">
           <div class="section-head"
-            ><h2>Physical devices</h2
+            ><h2 class="title-tab">Physical devices</h2
             ><div class="device-roster-controls"
             ><label class="device-filter"
               >sort
@@ -291,12 +313,8 @@
           <div class="patch-list-actions"
             ><button id="patch-add-existing">Add Existing…</button><button id="editor-new-patch">New patch…</button></div
           >
-          <section id="remote-command-editor" aria-labelledby="remote-command-title">
-            <div class="section-head"
-              ><div
-                ><h3 id="remote-command-title">Remote device commands</h3><p class="dim">Project setting · buttons shown on Remote</p></div
-              ></div
-            >
+          <details class="fold" data-fold="patch.remote-command-editor" id="remote-command-editor" aria-labelledby="remote-command-title"><summary class="fold-head"><span class="fold-title" id="remote-command-title">Remote device commands</span></summary>
+            <div class="fold-body"><p class="dim">Project setting · buttons shown on Remote</p>
             <fieldset id="remote-command-options">
               <legend>Framework commands available from Remote</legend>
               <label><input type="checkbox" data-remote-command="restart-engine" /> Restart engine</label>
@@ -305,7 +323,8 @@
               <label><input type="checkbox" data-remote-command="shutdown" /> Shutdown</label>
             </fieldset>
             <output id="remote-command-feedback" class="dim" aria-live="polite"></output>
-          </section>
+            </div>
+          </details>
         </aside>
         <div class="patch-main">
           <section id="patch-detail" aria-live="polite"></section>
@@ -324,23 +343,19 @@
             <section id="manifest-editor" aria-labelledby="manifest-editor-title">
               <div class="section-head"><h3 id="manifest-editor-title">Manifest</h3><button id="manifest-save">Save manifest</button></div>
               <div id="manifest-readonly"></div>
-              <div class="manifest-subhead"><h3>Events</h3><button id="manifest-add-event">Add event</button></div>
-              <div id="manifest-events"></div>
-              <div class="manifest-subhead"><h3>Parameters</h3><button id="manifest-add-param">Add parameter</button></div>
-              <div id="manifest-params"></div>
-              <div class="manifest-subhead"><h3>IO modules</h3><button id="manifest-add-io">Add IO module</button></div>
-              <p class="dim">Created when the engine starts. Optional modules may be absent on a device.</p>
-              <div id="manifest-io"></div>
+              <details class="fold" data-fold="manifest.controls" open>
+                <summary class="fold-head fold-head-wrap"><span class="fold-title">Parameters and events</span><span class="fold-summary"></span><span class="fold-actions"><button id="manifest-add-param">Add parameter</button><button id="manifest-add-event">Add event</button></span></summary>
+                <div class="fold-body"><div id="manifest-controls" class="manifest-scroll" tabindex="0" aria-label="Parameters and events"></div></div>
+              </details>
+              <details class="fold" data-fold="manifest.io" open>
+                <summary class="fold-head"><span class="fold-title">IO modules</span><span class="fold-summary"></span><span class="fold-actions"><button id="manifest-add-io">Add IO module</button></span></summary>
+                <div class="fold-body"><p class="dim">Created when the engine starts. Optional modules may be absent on a device.</p><div id="manifest-io" class="manifest-scroll" tabindex="0" aria-label="IO modules"></div></div>
+              </details>
               <output id="manifest-feedback" class="dim" aria-live="polite"></output>
             </section>
             <div id="editor-params" class="device-control"></div>
-            <section id="editor-preview" aria-labelledby="editor-preview-title" hidden>
-              <div class="section-head"
-                ><div
-                  ><h3 id="editor-preview-title">Points and events</h3
-                  ><p class="dim">Session-only scratch controls for the running edit instance.</p></div
-                ></div
-              >
+            <details class="fold" data-fold="patch.editor-preview" id="editor-preview" aria-labelledby="editor-preview-title" hidden><summary class="fold-head"><span class="fold-title" id="editor-preview-title">Points and events</span></summary>
+            <div class="fold-body"><p class="dim">Session-only scratch controls for the running edit instance.</p>
               <div class="editor-preview-grid">
                 <div class="editor-point-preview">
                   <div class="manifest-subhead"><h3>Point preview</h3><button id="editor-point-add">Add point</button></div>
@@ -381,7 +396,8 @@
                   <output id="editor-event-status" class="dim" aria-live="polite">Events fire immediately in the edit instance.</output>
                 </div>
               </div>
-            </section>
+            </div>
+            </details>
           </section>
         </div>
         <dialog id="patch-version-dialog" aria-labelledby="patch-version-title"
@@ -411,6 +427,15 @@
             >
           </form></dialog
         >
+        <dialog id="manifest-description-dialog" aria-labelledby="manifest-description-title">
+          <form method="dialog">
+            <h2 id="manifest-description-title">Description</h2>
+            <p id="manifest-description-of"></p>
+            <textarea id="manifest-description-text" rows="3" maxlength="200" aria-label="Description" aria-describedby="manifest-description-hint"></textarea>
+            <div class="manifest-description-help"><span id="manifest-description-hint">One line. The OSC tab and OSCQuery clients show it. Save manifest writes it.</span><output id="manifest-description-count"></output></div>
+            <div class="patch-dialog-actions"><button id="manifest-description-clear" type="button" class="btn-quiet">Clear</button><button value="cancel" formnovalidate>Cancel</button><button id="manifest-description-done" value="done" class="btn-primary">Done</button></div>
+          </form>
+        </dialog>
       </section>
       <section
         id="tab-assets"
@@ -424,8 +449,7 @@
           <div class="section-head"><h3 id="asset-target-title">Target device</h3></div>
           <!-- The device domain of the shared target picker: one device, no All,
              ineligible devices present but disabled with their reason. -->
-          <div id="asset-target-host" aria-describedby="asset-target-reasons"></div>
-          <div id="asset-target-reasons" class="asset-target-reasons"></div>
+          <div id="asset-target-host"></div>
         </section>
         <section id="asset-catalog-panel" aria-labelledby="asset-catalog-title">
           <!-- The refresh control lives in the head of the card it refreshes, the
@@ -438,7 +462,7 @@
             ><div
               ><h3 id="asset-catalog-title">Host catalog</h3><p id="asset-catalog-summary" class="dim"></p
               ><p class="dim">Each folder is one asset slot. Added or removed slots enter engine context on the next engine start.</p></div
-            ><button id="asset-refresh" class="icon-button" title="Refresh catalog" aria-label="Refresh catalog"
+            ><button id="asset-refresh" class="icon-button" data-tip="Refresh catalog" aria-description="Refresh catalog" aria-label="Refresh catalog"
               ><span class="icon-glyph" aria-hidden="true">↻</span></button
             ></div
           >
@@ -465,13 +489,16 @@
           <div class="section-head"><h3 id="osc-commands-title">Commands</h3></div>
           <div id="osc-commands"></div>
         </section>
-        <section id="osc-events-panel" aria-labelledby="osc-events-title">
-          <div class="section-head"><h3 id="osc-events-title">Events</h3></div>
-          <div id="osc-events"></div>
+        <section id="osc-points-panel" aria-labelledby="osc-points-title">
+          <div class="section-head"><h3 id="osc-points-title">Points</h3></div>
+          <div id="osc-points"></div>
         </section>
-        <section id="osc-params-panel" aria-labelledby="osc-params-title">
-          <div class="section-head"><h3 id="osc-params-title">Parameters</h3></div>
-          <div id="osc-params"></div>
+        <section id="osc-addresses-panel" aria-labelledby="osc-addresses-title">
+          <div class="section-head"
+            ><div><h3 id="osc-addresses-title">Parameters and events</h3></div></div
+          >
+          <div id="osc-target-line"></div>
+          <div id="osc-addresses"></div>
         </section>
         <section id="osc-groups-panel" aria-labelledby="osc-groups-title">
           <div class="section-head"><h3 id="osc-groups-title">Targets</h3></div>
@@ -496,9 +523,17 @@
         <section id="settings-dashboard-panel" aria-labelledby="settings-dashboard-title">
           <div class="section-head"
             ><div><h3 id="settings-dashboard-title">Dashboard</h3
-              ><p class="dim">Facts about the dashboard host. Read-only.</p></div></div
+              ><p class="dim">Facts about the dashboard host.</p></div></div
           >
           <dl class="settings-facts">
+            <div class="settings-fact settings-theme">
+              <dt><label for="theme-select">Theme</label></dt>
+              <dd><select id="theme-select" aria-label="Theme">
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select></dd>
+            </div>
             <div class="settings-fact">
               <dt>Release</dt>
               <dd><strong id="settings-release">—</strong><small id="settings-release-note" class="dim"></small></dd>
@@ -525,18 +560,38 @@
             </div>
           </dl>
         </section>
+        <section id="settings-event-panel" aria-labelledby="settings-event-title">
+          <div class="section-head"
+            ><div><h3 id="settings-event-title">Event lead</h3
+              ><p class="dim">How far ahead the dashboard schedules each synced event, for the whole installation.</p></div></div
+          >
+          <dl class="settings-facts">
+            <div class="settings-fact settings-event-lead">
+              <dt><label for="event-lead-ms">Event lead time</label></dt>
+              <dd><input id="event-lead-ms" type="number" min="0" max="10000" step="50" value="500" data-integer="true" /><small class="dim">ms</small></dd>
+            </div>
+          </dl>
+        </section>
       </section>
       <section id="tab-show" class="tab-panel show-tab" role="tabpanel" aria-labelledby="tab-button-show" data-tab-panel="show"
         ><div id="show-root"></div
       ></section>
     </div>
+    <!-- Script order matters: dashboard-events.js opens the socket and renders the first
+         state snapshot, so the helper libraries it calls (paramspec.js to param-generator.js)
+         load before control-surface.js. -->
     <script src="/js/ws.js"></script
     ><script src="/js/osc-message.js"></script
     ><script src="/js/device-identity.js"></script
     ><script src="/js/group-slots.js"></script
+    ><script src="/js/spatial-camera.js"></script
     ><script src="/js/spatial.js"></script
     ><script src="/js/target-picker.js"></script
     ><script src="/js/event-fields.js"></script
+    ><script src="/js/paramspec.js"></script
+    ><script src="/js/value-box.js"></script
+    ><script src="/js/precision-field.js"></script
+    ><script src="/js/param-generator.js"></script
     ><script src="/js/control-surface.js"></script
     ><script src="/js/dashboard.js"></script
     ><script src="/js/dashboard-seats.js"></script
@@ -546,10 +601,6 @@
     ><script src="/js/dashboard-events.js"></script
     ><script src="/js/module-panels.js"></script
     ><script src="/js/monitor.js"></script
-    ><script src="/js/paramspec.js"></script
-    ><script src="/js/value-box.js"></script
-    ><script src="/js/precision-field.js"></script
-    ><script src="/js/param-generator.js"></script
     ><script src="/js/control-column.js"></script
     ><script src="/js/control-cards-model.js"></script
     ><script src="/js/control-host.js"></script

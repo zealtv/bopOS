@@ -33,6 +33,7 @@ from osc_bridge import FETCH_TIMEOUT_SECONDS, OSCBridge, source_for_peer
 from monitor_transport import MonitorTransport
 from editor_input import EditorInput
 from osc_input import OSCInput
+from oscquery_server import OSCQueryServer
 from python.paramgen import ParamGrammarError, parse_message
 from ws_handlers import PATCH_NAME_RE as NAME_RE, WS_HANDLERS, WSHandlers
 
@@ -75,7 +76,7 @@ def supervisor_cause(lines):
     return ""
 from state import (InstallationState, SCHEMA as STORAGE_SCHEMA,
                    observed_active_patch, patch_badge,
-                   reconcile_patch_switch_success)
+                   fresh_patch_list, reconcile_patch_switch_success)
 from python import identity
 from python import wifi_config
 from python import io_catalog
@@ -184,8 +185,15 @@ class Dashboard(WSHandlers):
                              self.replay_live_params_for_seat,
                              stream_port=getattr(args, 'stream_port', 5551))
         self.osc_input = OSCInput(self, getattr(args, "input_port", 5552))
+        # The input's self-description over HTTP (contract §4.3).
+        self.oscquery = OSCQueryServer(
+            self, getattr(args, "oscquery_port", 5552),
+            advertise=not getattr(args, "no_oscquery_mdns", False),
+            instance_name=getattr(args, "oscquery_name", "bopOS"))
         self.osc.event_declaration = self.live_event_declaration
         self.osc.wifi_applied = self.wifi_applied
+        self.osc.fetch_replied = self.fetch_replied
+        self.osc.switch_acknowledged = self.switch_acknowledged
         self.monitor_transport = MonitorTransport(self)
         self.osc.tap = self.monitor_transport.tap
         self.tasks = set()
@@ -246,8 +254,23 @@ class Dashboard(WSHandlers):
         except Exception:
             self.osc.close()
             raise
+        await self.start_oscquery()
         self.osc.send_audition_listener()
         self.spawn(self.offline_sweep())
+
+    async def start_oscquery(self):
+        """A port that can't be bound costs the description, never the dashboard."""
+        try:
+            await self.oscquery.start()
+        except (OSError, OverflowError, ValueError) as error:
+            reason = getattr(error, "strerror", None) or str(error)
+            logging.getLogger("bopos.dashboard").error(
+                "OSCQuery could not listen on TCP %s: %s", self.oscquery.port, reason)
+            notice = (f"The OSCQuery description of the outside input could not listen on TCP port "
+                      f"{self.oscquery.port} ({reason}). The input itself still works on UDP port "
+                      f"{self.osc_input.port}.")
+            if notice not in self.state.data["notices"]:
+                self.state.data["notices"].append(notice)
 
     def spawn(self, coroutine):
         task = asyncio.create_task(coroutine)
@@ -258,6 +281,11 @@ class Dashboard(WSHandlers):
     async def stop(self):
         if getattr(self, "osc_input", None):
             self.osc_input.close()
+        try:
+            if getattr(self, "oscquery", None):
+                await self.oscquery.close()
+        except Exception:
+            logging.getLogger("bopos.dashboard").exception("OSCQuery cleanup failed")
         try:
             if getattr(self, 'editor_input', None):
                 self.editor_input.close()
@@ -367,6 +395,7 @@ class Dashboard(WSHandlers):
         await ws.send_json({"type": "show", "data": self.show})
         await ws.send_json({"type": "show_warnings", "data": self.show_warnings()})
         await ws.send_json({"type": "show_playback", "data": self.show_engine.snapshot()})
+        await ws.send_json({"type": "observed_points", "data": self.osc.observed_points.snapshot()})
         for device_uid, device in self.state.devices.items():
             if self.state.seat_for_uid(device_uid) and device.get("online"):
                 self.osc.request(device_uid, "patches")
@@ -633,7 +662,7 @@ class Dashboard(WSHandlers):
             os.path.join(self.patches_dir, item["name"]))
         if manifest is None:  # catalog validity and this load should agree
             raise ValueError(error)
-        declarations = list(manifest.get("params", ()))
+        declarations = list(patch_manifest.params_of(manifest))
         identities = [patch_manifest.qualify_param(item) for item in declarations]
         defaults = {patch_manifest.qualify_param(declaration): declaration["default"]
                     for declaration in declarations if "default" in declaration}
@@ -661,11 +690,17 @@ class Dashboard(WSHandlers):
         if manifest is None:
             return []
         declarations = []
-        for item in manifest.get("params", ()):
+        for item in patch_manifest.params_of(manifest):
             projected = dict(item)
             projected["identity"] = patch_manifest.qualify_param(item)
             declarations.append(projected)
         return declarations
+
+    def live_control_entries(self, patch_name=None):
+        """Params and events in the manifest's one order (design stitch 11)."""
+        manifest = self.live_control_manifest(patch_name)
+        return [dict(item, identity=patch_manifest.qualify_param(item))
+                for item in patch_manifest.controls_of(manifest)]
 
     def live_event_declaration(self, identity):
         """Event schema of the execution target: editor audition or fleet."""
@@ -688,7 +723,7 @@ class Dashboard(WSHandlers):
         if manifest is None:
             return []
         declarations = []
-        for item in manifest.get("events", ()):
+        for item in patch_manifest.events_of(manifest):
             projected = dict(item)
             projected["kind"] = "event"
             projected["identity"] = patch_manifest.qualify_param(item)
@@ -731,11 +766,14 @@ class Dashboard(WSHandlers):
 
 
     def store_stopped_automation(self, seats, declaration, now=None):
-        """Persist the dashboard's held-value estimate before sending Stop.
+        """Persist what the dashboard knows of the held value before sending Stop.
 
-        Free LFO and sh/drift values are estimates: device-local phase is
-        intentionally unknowable. Stop remains the wire command so divergent
-        devices freeze in place instead of jumping to this dashboard estimate.
+        Stop stays the wire command, so every device freezes where it is. A
+        synchronised generator's value is an estimate the dashboard can stand
+        behind and is stored. A free LFO's is not: each device drew its own
+        phase, so what is stored is the explicit unknown marker
+        (`live_params.UNKNOWN`) until a write, a fade or a new generator
+        makes the value known again.
         """
         now = time.time() if now is None else float(now)
         identity = declaration["identity"]
@@ -745,10 +783,13 @@ class Dashboard(WSHandlers):
         for seat in seats:
             entry = self.osc.automation.get(
                 live_params.automation_key(seat), {}).get(identity)
-            value = live_params.estimate_automation(
-                identity, declaration, entry, now)
-            if value is None:
-                continue
+            if live_params.value_unknown(entry, declaration, now):
+                value = live_params.UNKNOWN
+            else:
+                value = live_params.estimate_automation(
+                    identity, declaration, entry, now)
+                if value is None:
+                    continue
             seat.setdefault("params", {})[identity] = value
             for device in self.state.devices.values():
                 if (device.get("uid") == seat.get("bound")
@@ -871,7 +912,12 @@ class Dashboard(WSHandlers):
                 if needed and secret is None:
                     raise ValueError("needs passphrase")
                 rows.append(dict(row, psk=secret))
-            plans.append((uid, {"country": config["country"], "networks": rows}))
+            plan = {"networks": rows}
+            # A v1.0.0 node still requires a country and re-sets its domain when
+            # it differs, so it gets the one it last reported. A current node
+            # reports none and gets none.
+            country = self.osc.legacy_wifi_country(uid)
+            plans.append((uid, dict(plan, country=country) if country else plan))
         return plans
 
     async def send_wifi(self, config, ws, confirmed_count=None):
@@ -920,6 +966,10 @@ class Dashboard(WSHandlers):
             return "sending…"
         if attempt.get("status") == "err":
             return "error"
+        # A push that moved the live link: the receipt isn't proof it came back.
+        handover = (device.get("wifi_handover") or {}).get("state")
+        if handover:
+            return {"pending": "joining…", "failed": "kept old network", "lost": "no report"}[handover]
         if not observed["managed"]:
             return "no Wi-Fi"
         desired = self.state.data["wifi"]
@@ -927,7 +977,9 @@ class Dashboard(WSHandlers):
         if any(row["ssid"] not in known and row["ssid"] not in self.wifi_secrets.values
                for row in desired["networks"]):
             return "needs passphrase"
-        if (self.wifi_changed.get(device["uid"]) or desired["country"] != observed["country"]
+        # No country is stored, sent or compared: it follows the access point,
+        # not the push (Bob, 2026-11-24: "pis shouldn't care").
+        if (self.wifi_changed.get(device["uid"])
                 or desired["networks"] != [{key: row[key] for key in ("ssid", "hidden", "enabled")}
                                            for row in observed["networks"]]):
             return "differs"
@@ -965,10 +1017,11 @@ class Dashboard(WSHandlers):
         desired = await self.live_fleet_patch()
         public = dict(self.state.public())
         public["osc_input"] = self.osc_input.snapshot()
+        public["osc_input"]["oscquery_port"] = self.oscquery.port if self.oscquery.bound else None
+        public["osc_input"]["oscquery_name"] = self.oscquery.advertised_name
         public["performance"] = self.state.performance
         public["io_types"] = io_catalog.descriptions()
         public["wifi_secret_ssids"] = sorted(self.wifi_secrets.values)
-        public["wifi_countries"] = sorted(wifi_config.COUNTRIES)
         # The durable record captures the identity staged by the operator, but
         # host edits make the live catalog identity the desired convergence
         # target.  Expose the same resolved identity used for row badges so UI
@@ -983,6 +1036,7 @@ class Dashboard(WSHandlers):
                       if declarations or events else None),
             "declarations": declarations,
             "events": events,
+            "controls": self.live_control_entries(),
         }
         editor = dict(self.state.data["editor"])
         editor_device = self.state.devices.get("audition-0001")
@@ -1002,6 +1056,10 @@ class Dashboard(WSHandlers):
         public["host_ahead"] = self.host_ahead
         public["osc_contract_version"] = osc_contract.VERSION
         public["storage_schema"] = STORAGE_SCHEMA
+        # The host clock at build time. Browsers compare host timestamps such as
+        # an automation's `sent_at` with their own clock, which can differ from
+        # the host's; they estimate the difference from this (ws.js HostClock).
+        public["host_now"] = time.time()
         return public
 
     def validate_event_command(self, data):
@@ -1125,12 +1183,20 @@ class Dashboard(WSHandlers):
             return
 
         params, events = data.get("params"), data.get("events")
-        if not isinstance(params, list) or not isinstance(events, list):
+        controls = data.get("controls")
+        candidate = dict(current)
+        if isinstance(controls, list):
+            # One ordered list replaces the two arrays (design stitch 11).
+            candidate.pop("params", None)
+            candidate.pop("events", None)
+            candidate["controls"] = controls
+        elif not isinstance(params, list) or not isinstance(events, list):
             await self.ws_error(ws, "Manifest params and events must be lists.")
             return
-        candidate = dict(current)
-        candidate["params"] = params
-        candidate["events"] = events
+        else:
+            candidate.pop("controls", None)
+            candidate["params"] = params
+            candidate["events"] = events
         candidate["io_modules"] = data.get("io_modules", current.get("io_modules", []))
         saved, error = await asyncio.to_thread(
             patch_manifest.write_atomic, patch_path, candidate)
@@ -1139,9 +1205,9 @@ class Dashboard(WSHandlers):
             return
 
         old_names = [patch_manifest.qualify_param(item)
-                     for item in current.get("params", ())]
+                     for item in patch_manifest.params_of(current)]
         new_names = [patch_manifest.qualify_param(item)
-                     for item in saved.get("params", ())]
+                     for item in patch_manifest.params_of(saved)]
         removed = [item for item in old_names if item not in new_names]
         added = [item for item in new_names if item not in old_names]
         rename_candidates = [
@@ -1156,9 +1222,10 @@ class Dashboard(WSHandlers):
 
         # Manifest saves are live declaration changes, never engine restarts.
         previous_values = editor.get("params", {})
-        declarations = list(saved.get("params", ()))
+        declarations = list(patch_manifest.params_of(saved))
         editor["declarations"] = declarations
-        editor["events"] = list(saved.get("events", ()))
+        editor["events"] = list(patch_manifest.events_of(saved))
+        editor["controls"] = list(patch_manifest.controls_of(saved))
         editor["io_modules"] = list(saved.get("io_modules", ()))
         if self.editor_input.source == "simulated":
             self.editor_input.reconcile()
@@ -1171,6 +1238,7 @@ class Dashboard(WSHandlers):
             "patch": name,
             "params": declarations,
             "events": editor["events"],
+            "controls": editor["controls"],
             "io_modules": editor["io_modules"],
             "removed_params": removed,
             "added_params": added,
@@ -1204,8 +1272,8 @@ class Dashboard(WSHandlers):
         try:
             if template_copied:
                 await asyncio.to_thread(shutil.copyfile, template, entrypoint)
-            minimal = {"engine": "pd", "entrypoint": "main.pd", "params": [],
-                       "events": [], "caps": [], "slots": []}
+            minimal = {"engine": "pd", "entrypoint": "main.pd", "controls": [],
+                       "caps": [], "slots": []}
             saved, error = await asyncio.to_thread(
                 patch_manifest.write_atomic, patch_path, minimal, template_copied)
             if saved is None:
@@ -1402,9 +1470,28 @@ class Dashboard(WSHandlers):
             await self.ws_error(ws, "The desired fleet patch is not available on the host.")
             return
         generation = self.fleet_generation
-        # A fleet deploy already owns convergence for the whole fleet. Retrying
-        # one row must not cancel or duplicate that coordinator.
+        attempt = self.state.devices[uid].get("patch_switch")
+        held = attempt.get("status") if isinstance(attempt, dict) else None
+        if held in ("waiting", "unanswered"):
+            # Retry is a new attempt. A switch held for a silent fetch or an
+            # unacknowledged command is dropped, whatever the badge now says,
+            # so no late reply to the old attempt can revive it.
+            self.state.devices[uid]["patch_switch"] = None
+        # A fleet deploy still owns convergence. Re-send only an unanswered
+        # request; its existing coordinator will observe the new generation.
         if self.fleet_operation is not None and not self.fleet_operation.done():
+            slot = "patch:" + item["name"]
+            if (self.state.devices[uid].get("fetch") or {}).get(slot) == "unanswered":
+                try:
+                    base_url = self.public_url(ws, uid)
+                except ValueError as error:
+                    await self.ws_error(ws, str(error))
+                    return
+                self.osc.fetch(uid, f"{base_url}/patches/{item['name']}/.manifest.json",
+                               slot, item["fingerprint"])
+            elif held == "unanswered" and patch_badge(
+                    self.state.devices[uid], {"name": item["name"]}) == "mismatch":
+                await self.switch_fleet_device(uid, item["name"], generation)
             return
         previous_retry = self.fleet_retries.get(uid)
         if previous_retry is not None and not previous_retry.done():
@@ -1420,7 +1507,7 @@ class Dashboard(WSHandlers):
             badge = patch_badge(self.state.devices[uid], desired)
         if badge == "mismatch":
             await self.switch_fleet_device(uid, item["name"], generation)
-        elif badge in ("missing", "stale", "stale_unverified"):
+        elif badge in ("missing", "stale", "stale_unverified", "unanswered"):
             try:
                 base_url = self.public_url(ws, uid)
             except ValueError as error:
@@ -1442,7 +1529,8 @@ class Dashboard(WSHandlers):
         selector = self.selector(uid)
         if not device or not device.get("online") or selector is None:
             return None
-        attempt = {"patch": name, "at": time.time(), "status": "switching"}
+        # Stamps compare with time.monotonic() so a clock step can't misjudge freshness.
+        attempt = {"patch": name, "at": time.monotonic(), "status": "switching"}
         device["patch_switch"] = attempt
         device["active_asset_slots"] = None
         self.osc.os_command(selector, "patch", [name])
@@ -1469,6 +1557,27 @@ class Dashboard(WSHandlers):
         if reconcile_patch_switch_success(device):
             await self.broadcast("device_update", device)
             return
+        silent = self.silent_fetch(uid, attempt["patch"])
+        if silent is not None:
+            # No reply to this attempt's fetch: the node never had the bytes
+            # to switch to, so the old patch says nothing about the patch. Hold
+            # the verdict; the fetch phase shows switching, then unanswered.
+            attempt["fetch_serial"] = silent["serial"]
+            attempt["status"] = "waiting"
+            await self.broadcast("device_update", device)
+            return
+        if not fresh_patch_list(device, attempt.get("receipt_at", attempt["at"])):
+            # No list arrived since the attempt began (or since its receipt), so
+            # the list we hold predates the push and says nothing about it.
+            if "receipt_at" in attempt:
+                attempt.update(status="timeout",
+                               reason="Timed out without an attributable patch observation.")
+            else:
+                # The node acknowledged neither the switch command nor the list
+                # requests after it. Hold no verdict: Update patch re-sends.
+                attempt["status"] = "unanswered"
+            await self.broadcast("device_update", device)
+            return
         active = observed_active_patch(device)
         if active:
             attempt.update(status="failed",
@@ -1477,6 +1586,36 @@ class Dashboard(WSHandlers):
             attempt.update(status="timeout",
                            reason="Timed out without an attributable patch observation.")
         await self.broadcast("device_update", device)
+
+    def switch_acknowledged(self, uid, attempt):
+        """A receipt after the verdict was held: run the reconcile window again."""
+        device = self.state.devices.get(uid)
+        if device and device.get("patch_switch") is attempt:
+            self.spawn(self.monitor_patch_switch(uid, attempt))
+
+    def silent_fetch(self, uid, name):
+        """This patch's current fetch generation if it has had no reply, else None.
+
+        Bytes the node already inventories prove the transfer happened or was
+        never needed, so a switch that fails then keeps its ordinary verdict.
+        """
+        record = self.osc.silent_fetch(uid, "patch:" + name)
+        if record is None:
+            return None
+        entry = self.device_patch(uid, name)
+        if entry and entry.get("manifest") and entry.get("fingerprint") == record["fingerprint"]:
+            return None
+        return record
+
+    def fetch_replied(self, uid, slot, serial):
+        """A late reply to the generation a switch is held for: fresh window."""
+        device = self.state.devices.get(uid)
+        attempt = device.get("patch_switch") if device else None
+        if (isinstance(attempt, dict) and attempt.get("status") == "waiting"
+                and slot == "patch:" + str(attempt.get("patch"))
+                and attempt.get("fetch_serial") == serial):
+            attempt["status"] = "switching"
+            self.spawn(self.monitor_patch_switch(uid, attempt))
 
     def public_url(self, ws, device_uid=None):
         configured = getattr(self.args, "public_url", None)
@@ -1781,14 +1920,15 @@ class Dashboard(WSHandlers):
 
         editor = self.state.data["editor"]
         generation = int(editor.get("generation", 0)) + 1
-        declarations = list(manifest.get("params", ()))
+        declarations = list(patch_manifest.params_of(manifest))
         editor.clear()
         editor.update(active=True, status="starting", patch=patch_name,
                       engine_alive=None, generation=generation,
                       params={patch_manifest.qualify_param(item): item.get("default", "")
                               for item in declarations},
                       declarations=declarations,
-                      events=list(manifest.get("events", ())),
+                      events=list(patch_manifest.events_of(manifest)),
+                      controls=list(patch_manifest.controls_of(manifest)),
                       io_modules=list(manifest.get("io_modules", ())),
                       points={},
                       point_element=0,
@@ -1878,6 +2018,11 @@ def parse_args():
     parser.add_argument("--port", type=int, default=5580)
     parser.add_argument("--listen-port", type=int, default=5550)
     parser.add_argument("--input-port", type=int, default=5552)
+    parser.add_argument("--oscquery-port", type=int, default=5552,
+                        help="TCP port of the input's OSCQuery description (the UDP input keeps --input-port)")
+    parser.add_argument("--oscquery-name", default="bopOS", help=argparse.SUPPRESS)
+    parser.add_argument("--no-oscquery-mdns", action="store_true",
+                        help="Do not advertise the OSCQuery description on the local network")
     parser.add_argument("--stream-port", type=int, default=5551)
     parser.add_argument("--send-port", type=int, default=6660)
     parser.add_argument("--osc-target", default="255.255.255.255")

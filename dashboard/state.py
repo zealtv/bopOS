@@ -31,10 +31,10 @@ FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
 PATCH_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 MAX_GROUP_ID = 0x7fffffff
 GROUP_NAME_RE = re.compile(r"[a-z0-9_-]{1,32}")
-GROUP_NAME_RESERVED = frozenset({"all", "bop", "os", "io", "sync", "e", "p"})
+GROUP_NAME_RESERVED = frozenset({"all", "bop", "os", "io", "sync", "e", "p", "pt", "point"})
 GROUP_NAME_ERROR = (
     "Group names must use 1–32 lowercase letters, digits, _ or -. "
-    "Reserved names: all, bop, os, io, sync, e, p, all digits and g<digits>."
+    "Reserved names: all, bop, os, io, sync, e, p, pt, point, all digits and g<digits>."
 )
 
 
@@ -52,6 +52,13 @@ def observed_active_patch(device):
     return None
 
 
+def fresh_patch_list(device, since):
+    """Whether this device's patch list arrived at or after `since` (epoch s)."""
+    at = device.get("patches_at")
+    return (isinstance(device.get("patches"), list)
+            and isinstance(at, (int, float)) and at >= since)
+
+
 def reconcile_patch_switch_success(device):
     """Clear an attempt only when observation proves its target is active."""
     attempt = device.get("patch_switch")
@@ -67,6 +74,16 @@ def reconcile_patch_switch_observation(device):
     if reconcile_patch_switch_success(device):
         return "success"
     attempt = device.get("patch_switch")
+    if (isinstance(attempt, dict) and attempt.get("status") == "unanswered"
+            and fresh_patch_list(device, attempt.get("at", 0))):
+        # The node answered a list request but never acknowledged the switch
+        # command, and its fresh list shows another patch: a real failure.
+        listed = next((patch.get("name") for patch in device["patches"]
+                       if isinstance(patch, dict) and patch.get("active")), None)
+        if listed and listed != attempt.get("patch"):
+            attempt.update(status="failed",
+                           reason=f"Observed active patch {listed!r}, not {attempt['patch']!r}.")
+            return "failed"
     active = observed_active_patch(device)
     if (isinstance(attempt, dict) and attempt.get("status") == "timeout"
             and active and active != attempt.get("patch")):
@@ -92,13 +109,15 @@ def patch_badge(device, desired):
         return "unknown"
     switch = device.get("patch_switch")
     switch_status = switch.get("status") if isinstance(switch, dict) else None
-    if switch_status in ("failed", "timeout"):
+    if switch_status in ("failed", "timeout", "unanswered"):
         if switch.get("patch") == name:
             return switch_status
         switch = None  # terminal attempt for a superseded/manual target
+    fetch_phase = (device.get("fetch") or {}).get("patch:" + name)
+    if fetch_phase == "unanswered":
+        return "unanswered"
     if device.get("patches") is None:
         return "unknown"
-    fetch_phase = (device.get("fetch") or {}).get("patch:" + name)
     if switch or fetch_phase in ("sent", "queued", "fetching"):
         return "switching"
     listing = device["patches"]
@@ -120,6 +139,8 @@ class InstallationState:
     # top-down floor plan in metres: origin top-left, x right, y down —
     # the spatial-audio work consumes these coordinates, keep them explicit
     DEFAULT_ROOM = {"width": 10.0, "depth": 8.0, "units": "m", "origin": [0.0, 0.0]}
+    # the country the loaded project file carries, written back unchanged (wifi_config.stored_list)
+    wifi_file_country = None
 
     def __init__(self, data_dir, devices_file=None, *, project=None, read_only=False):
         self.data_dir = os.path.abspath(data_dir)
@@ -157,7 +178,7 @@ class InstallationState:
                      "facilitator_commands": [],
                      "fleet_patch": None,
                      "patches": [],
-                     "wifi": {"country": "GB", "networks": []},
+                     "wifi": {"networks": []},
                      "listener": None,
                      # Runtime-only operator notices. Adoption messages live
                      # for this dashboard session and are never persisted.
@@ -263,6 +284,8 @@ class InstallationState:
                 self.data["patches"] = self.clean_patches(
                     loaded.get("patches"), self.data["fleet_patch"])
                 self.data["wifi"] = wifi_config.clean_list(loaded.get("wifi"))
+                # Kept beside the list, never in it: only the file writer reads it back.
+                self.wifi_file_country = wifi_config.stored_country(loaded.get("wifi"))
                 if self.data["fleet_patch"]:
                     # simulation["patch"] is a read-through of the fleet choice
                     self.data["simulation"]["patch"] = self.data["fleet_patch"]["name"]
@@ -332,6 +355,7 @@ class InstallationState:
             # a matching patch observation clears it on success
             "patch_switch": None,
             "patches": None,  # runtime /os/patches listing; None = not queried
+            "patches_at": None,  # runtime: when that listing last arrived (time.monotonic())
             # Runtime /os/assets observation. None means the node has not
             # supplied a usable inventory (including older nodes which never
             # reply); [] is an observed, genuinely empty assets root.
@@ -477,7 +501,8 @@ class InstallationState:
                     self.data.get("facilitator_commands")),
                 "fleet_patch": self.clean_fleet_patch(self.data.get("fleet_patch")),
                 "patches": self.project_patches(),
-                "wifi": wifi_config.clean_list(self.data.get("wifi")),
+                "wifi": wifi_config.stored_list(
+                    self.data.get("wifi"), self.wifi_file_country),
                 "groups": {str(group["id"]): dict(group)
                            for group in self.data.get("groups", {}).values()},
                 "next_group_id": self.data.get("next_group_id", 0),

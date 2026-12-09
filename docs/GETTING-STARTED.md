@@ -55,19 +55,35 @@ maintain":
 ![Control tab: per-Seat live controls](images/tab-dashboard.png)
 
 **Control** is the live-performance surface: every parameter
-declared by the active patch, scoped by an All / Groups / Seat target filter.
-The installation-wide controls — master fader, MUTE ALL, and event lead time —
-are in the **Globals** panel of the Monitor dock at the bottom of every tab.
-(It was called
-Dashboard until 2026-07-25; the old `#dashboard` link still works.) **Open
-standalone dashboard** gives a curated full-screen page for a tablet at the
-venue; only parameters marked `"dashboard": true` appear there.
+declared by the active patch, in cards targeting All, a group or a Seat.
+The master fader and **MUTE ALL** stay visible in the header on every tab.
+Event lead time is in the **Event lead** section of the **Settings** tab. The
+**Remote** link opens a standalone tablet view; only parameters marked
+`"dashboard": true` appear there. The old `#dashboard` link still opens Control.
 
 ![Seats tab: the room map with numbered elements and the seat roster](images/tab-seats.png)
 
 **Seats** is where the piece meets the room: a scaled floor plan where each
 Seat's speaker elements are dragged into position, moving points are
-authored, groups are managed, and venue snapshots are saved and loaded.
+authored, and groups are managed. Markers keep a readable screen size in large
+rooms. Scroll to zoom, drag empty floor to pan, or use **+**, **−** and **Fit**.
+Unplaced Seats sit in the strip below the map; drag a chip onto the floor to
+place it, or drag a marker back to the strip to unplace it.
+
+Tab enters the map at the selected Seat. Arrow keys focus the nearest Seat in
+that direction and bring it into view; Enter or Space selects it. The listener
+keeps its own arrow keys for heading and range. The Seat list and workspace
+scroll inside the tab, keeping the map in view.
+
+The map draws the points the fleet currently holds, and a line above the point
+controls names who drives them: Seats, a Show step, or an outside app (with its
+address, since when, and how many points). Points from elsewhere show as hollow
+cyan rings and can't be dragged. While something else drives, **Seats points
+paused** shows and Add point, the point list and the point editor stop
+responding; the dashboard sends no point motion, edit or clear of its own. Once
+an outside app has been quiet for two seconds (at once after a Show step),
+**Take over** sends one full frame of the Seats points and makes Seats the
+driver again.
 
 ![Devices tab: physical device roster with per-device actions](images/tab-devices.png)
 
@@ -106,13 +122,12 @@ A two-minute exercise to feel the system move:
 
 1. In **Devices**, find the unassigned node and bind it to a new Seat.
 2. In **Seats**, drag its element somewhere on the map.
-3. In **Seats**, press **Add Point** and drag the point near that element —
+3. In **Seats**, press **Add point** and drag the point near that element —
    the simulated node computes its proximity value just like a real one.
-4. Open **Globals** in the Monitor dock and pull the master fader down and
-   back up.
+4. Pull the header master fader down and back up.
 5. Press **MUTE ALL**, then release it. Safe, idempotent, and instant — this
    is the one control the framework owns end-to-end. While muted, a red
-   **MUTED — UNMUTE** flag stays on the dock header even when it is collapsed.
+   **MUTED — UNMUTE** button stays visible in the header.
 
 Everything you just did used the real wire protocol; only the audio was
 missing.

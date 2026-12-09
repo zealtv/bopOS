@@ -41,12 +41,16 @@ COMPONENTS = {
     "generator-drawer": [".live-param-gen", ".live-gen-"],
     "value-box": [".value-box", ".precise-input", ".precise-output"],
     "patch-editor": [".params"],
+    "manifest-editor": [".manifest-"],
     "show-inspector": [".show-inspector-section", ".show-param"],
     "target-picker": [".target-picker", ".target-chip"],
     "control-column": [".control-column"],
     "target-card": [".target-card"],
     "device-io": [".device-io"],
     "module-panels": [".module-panel"],
+    "fold": [".fold"],
+    "tip": [".tip-"],
+    "seat-map": [".seat-map-"],
 }
 
 # A surface legitimately PLACES what it hosts. These properties say where a

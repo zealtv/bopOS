@@ -60,7 +60,7 @@
           ${!device.online || row.state !== 'running' || installation.performance ? 'disabled' : ''}>Show in Monitor</label>
         ${row.error ? `<code class="device-io-reason">${escape(row.error)}</code>` : ""}
         ${repair?.phase === 'timeout' ? '<output class="device-io-reason" aria-live="polite"><span class="device-io-warning" aria-hidden="true">⚠</span> Re-init timed out. Try again.</output>'
-          : repair?.error ? `<output class="device-io-reason" aria-live="polite">Re-init: ${escape(repair.error)}</output>` : ''}</li>`;
+          : repair?.error ? `<output class="device-io-reason" aria-live="polite"><span class="device-io-warning" aria-hidden="true">⚠</span> Re-init: ${escape(repair.error)}</output>` : ''}</li>`;
     }).join("");
     const timeout = !pending && device.io_scan?.phase === "timeout";
     return `<section id="device-io" class="device-io" aria-labelledby="device-io-title" data-io-state="${state}">
@@ -104,10 +104,10 @@
     };
   }
 
-  function update(root, device, send) {
+  function update(root, device, send, renderSection = section) {
     const card = root.querySelector("#device-io");
     if (!card) return;
-    card.outerHTML = section(device);
+    card.outerHTML = renderSection(device);
     bind(root, device, send);
   }
 

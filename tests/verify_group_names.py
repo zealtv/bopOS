@@ -50,7 +50,7 @@ def main():
                     def mutations():
                         return [msg for msg in sent if msg.get("type") in {"create_group", "rename_group"}]
 
-                    for name in ["Front", "all", "bop", "g12", "123", "os", "io", "sync", "e", "p", "two words", "a" * 33, ""]:
+                    for name in ["Front", "all", "bop", "g12", "123", "os", "io", "sync", "e", "p", "pt", "point", "two words", "a" * 33, ""]:
                         answers.append(name)
                         page.locator("#group-create").click()
                         assert "1–32 lowercase" in page.locator("#group-limit").inner_text()

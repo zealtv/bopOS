@@ -1,6 +1,6 @@
 # bopOS OSC Contract
 
-**Version 1.26** — in progress; base ratified 2026-07-07; latest revision 2026-11-12. The
+**Version 1.28** — in progress; base ratified 2026-07-07; latest revision 2026-12-09. The
 complete amendment record is in
 [§15 Revision history](#15-revision-history).
 
@@ -144,7 +144,7 @@ failure changes nothing and emits no success receipt.
 | `/io/*` | framework | offboard bus peripherals (I2C today; verbs are bus-agnostic); keyboard and pointer input (§11) |
 | `/sync/*` | framework (Python) | forward clock sync — shape pinned in §3.1 (clock-sync thread) |
 | `/e/*` | **patch identities / framework scheduling** | targetable, patch-declared events with 0–16 typed fields (§3.2); well-formed undeclared identities are still scheduled |
-| `/pt` (canonical `/point`) | framework/dashboard | point geometry broadcast — moving sound sources, arbitrary count; each device decomposes locally (§4.1) |
+| `/pt` (`/point` accepted at the input port) | framework/dashboard | point geometry broadcast — moving sound sources, arbitrary count; each device decomposes locally (§4.1) |
 | `/p/*` | **patch** | patch-declared parameters — the only place output semantics live; numeric params also accept the framework-owned automation grammar (§3.3) |
 
 The framework planes are a **closed set**; `/p/*` is open and entirely
@@ -159,7 +159,7 @@ always valid:
 
 | canonical | shorthand | rationale |
 |---|---|---|
-| `/point` | `/pt` | up to ~30 Hz broadcast at fleet scale |
+| `/point` | `/pt` | up to ~30 Hz broadcast at fleet scale; nodes handle only `/pt`, and the dashboard's input port accepts `/point` (and `/point/clear`) and forwards them as `/pt` (and `/pt/clear`) (Bob, 2026-12-04) |
 | `/os/hb` | `/hb` | the fleet's most frequent framework message |
 
 Shorthands are minted **only** where measured traffic justifies them (this table is
@@ -324,8 +324,8 @@ keyword is the patch author's foot-gun to avoid.
 
 ## 4. Ports and transport
 
-Nine ports; 5552 added in v1.23. The four LAN ports
-are the public contract; the five localhost ports are one device's internal plumbing. As of
+Ten ports; UDP 5552 added in v1.23, TCP 5552 in v1.28. The five LAN ports,
+one of them TCP, are the public contract; the five localhost ports are one device's internal plumbing. As of
 v1.2 **`bopos.py` is the node's only LAN citizen**: it alone binds 6660 and
 sends on 5550 and the leased development stream port 5551. Engines — PD
 included — live entirely on the localhost ports.
@@ -337,7 +337,8 @@ helper-death, and production-macOS N=1 gates passed, 2026-07-12.)
 |---|---|---|---|
 | 5550 | dashboard | bopos.py | LAN broadcast, fleet → dash |
 | 5551 | dashboard | bopos.py | LAN unicast: leased development IO value streams to the requesting dashboard (§6) |
-| 5552 | dashboard | outside OSC apps, any source | LAN input; dashboard translates and stamps for the active execution target (§4.3) |
+| 5552/UDP | dashboard | outside OSC apps, any source | LAN input; dashboard translates and stamps for the active execution target (§4.3) |
+| 5552/TCP | dashboard | OSCQuery clients | LAN, HTTP: read-only description of the outside-app input (§4.3) |
 | 6660 | bopos.py (sole binder) | dashboard | LAN broadcast, dash → fleet |
 | 6661 | engine (`[bopos]` in PD, OSCdefs in SC, …) | bopos.py | localhost: the selector-stripped engine surface (§4.2) |
 | 6662 | engine | io/main.py; dashboard editor input | localhost: peripheral streams and control replies |
@@ -380,12 +381,22 @@ both first-class) are the reference consumers.
 
 | term | wire | delivery to the engine | patch obligation (if consumed) |
 |---|---|---|---|
-| **master** | `/all/os/master <0..1>` — broadcast on change, 6660; also sent in the per-device catch-up push | bopos.py relays selector-stripped `/os/master` to every engine on its engine port | multiply into the final output stage (the `bopos.out~` twin), upstream of nothing — it is the last gain before the framework output gate |
+| **master** | `/all/os/master <0..1>` — broadcast on change, 6660; also sent when a device appears and in the per-device catch-up push | bopos.py relays selector-stripped `/os/master` to every engine on its engine port and holds the latest value, clipped to 0..1. A persistent host stores it (the `os.master` key, §10) and keeps it across reboots. A starting engine gets the stored value in its launch run context (§4.2) and the held one after `/config` and on engine-ready replay. A node that has never heard one sends none, so the engine keeps its own 1.0 | multiply into the final output stage (the `bopos.out~` twin), upstream of nothing — it is the last gain before the framework output gate |
 | **point** | `/pt <n> <id x y r f>×n` — one frame, all points, atomic; ~20–30 Hz while moving; **silence = hold**; sparse per-point form `/pt <id> <x> <y> <r> <f>` and `/pt/clear <id>` for authoring edits; `f` is a falloff enum (0 linear, 1 smooth, 2 gauss) | bopos.py computes proximity 0→1 per point **per element position** and sends `/pt <pointId> <element> <v>` flat-args on the engine port | map wherever it likes (gain, cutoff, …), upstream of its own volume |
 
 - The **catch-up rule**: a device (re)appearing gets the current `/pt` frame
-  and master unicast (piggybacked on the params catch-up) — silence = hold
-  only holds for devices that were present.
+  and master. Master goes as `/all/os/master` when the dashboard first hears
+  its heartbeat, bound or not; a bound device also gets it unicast with the
+  params catch-up. Silence = hold only holds for devices that were present.
+- A node **holds master** for its own engine. A master that arrived while the
+  engine was down, or before a patch switch, crash or reboot restarted it,
+  reaches the engine when it next starts: in the launch run context when it
+  was stored, otherwise as soon as the node sees the new engine. With no
+  dashboard, a node boots at the last master it stored: a fleet set up over
+  the network then runs at that level standalone (§5). A node stores a master
+  once it has stood still for a moment, and before any engine start, reboot,
+  shutdown or stop it drives itself, so a fader drag doesn't write the card
+  continuously. An ephemeral host holds it only until the node restarts.
 - Point values are **shaped scalars**, not geometry (raw distance may be added
   later as an option, by revision).
 - bopos.py relays matched patch-plane values as
@@ -412,7 +423,10 @@ selector-stripped:
 /id <n:int32>                  resolved identity (pushed on assignment and
                                unassignment, after a /config request, and
                                on engine-ready replay; -1 means unassigned)
-/os/master <0..1>              the master term (§4.1)
+/os/master <0..1>              the master term (§4.1); also after a /config
+                               request and on engine-ready replay (each new
+                               engine instance), with the node's held value
+                               (none if it holds none)
 /p/<segment>[/<segment>...] <values…>
                                patch-declared parameters (§8)
 /pt <point> <element> <value>  shaped point scalars (§4.1)
@@ -482,7 +496,10 @@ at launch — never over OSC at boot: PD receives `bopos-context`
 `seed <int ≤6 digits>` / `run-id <string>` / `patch <name>` /
 `assets <absolute-path...>` via `-send`; other engines receive `BOPOS_SEED`,
 `BOPOS_RUN_ID`, `BOPOS_ACTIVEPATCH`, `BOPOS_ASSETS`, `BOPOS_ENGINE_PORT` in
-the environment. `BOPOS_ASSETS` is a UTF-8 JSON array of the same paths in the
+the environment. When the node has a stored master (§4.1, v1.27), PD also
+receives `bopos-master <0..1>` in the same `-send`, after its patch has loaded
+(so after any loadbang default), and other engines receive `BOPOS_MASTER`
+(empty when there is none, leaving the engine's own 1.0). `BOPOS_ASSETS` is a UTF-8 JSON array of the same paths in the
 same order. The run id is opaque; engines must not parse civil time out of it.
 Standalone launch degrades to a useful self-generated context.
 
@@ -544,7 +561,7 @@ in Patch Edit. Only declared events and parameters are accepted here.
 |---|---|---|
 | `/<target>[/e]/<identity>` | event fields, without a time | `/<selector>/e/<identity> <timeNs:string> <fields…>` |
 | `/<target>[/p]/<identity>` | parameter arguments | `/<selector>/p/<identity> <args…>`; records scalar/automation state like dashboard controls |
-| `/pt`, `/point`, `/pt/clear` | device-wire point arguments | passes through unchanged |
+| `/pt`, `/point`, `/pt/clear`, `/point/clear` | device-wire point arguments | passes through unchanged, except that `/point` is forwarded to the fleet as `/pt` and `/point/clear` as `/pt/clear` |
 | `/bop/master` | `<0..1> [duration]` | master immediately or a linear dashboard ramp at ~25 Hz |
 | `/bop/mute` | `<0|1>` | execution MUTE ALL; dashboard follows |
 | `/bop/lead` | `<ms>` | whole milliseconds, 0–10000; persists and dashboard follows |
@@ -552,13 +569,13 @@ in Patch Edit. Only declared events and parameters are accepted here.
 Targets are `all`, a nonnegative int32 seat number (canonicalized to decimal),
 `g<id>` of an existing group,
 or a group name (resolved to `g<id>`). Group names are unique lowercase
-`[a-z0-9_-]{1,32}`, excluding `all`, `bop`, `os`, `io`, `sync`, `e`, `p`,
+`[a-z0-9_-]{1,32}`, excluding `all`, `bop`, `os`, `io`, `sync`, `e`, `p`, `pt`, `point`,
 all-digit names and `g` followed by digits. Existing invalid names are repaired
 on load through the group-name adoption notice.
 
 An explicit `/e/` or `/p/` requires a declaration in that plane. A short
-identity must occur in exactly one plane, and cannot start with `os`, `io`,
-`sync`, `e` or `p`; use the explicit form for these identities.
+identity always resolves for a valid manifest: §8 requires it to occur in
+exactly one plane and forbids `os`, `io`, `sync`, `e` or `p` as its first segment.
 
 Event fields use §3.2's kinds and wire limits. Numeric float/int coercion is
 accepted; int/toggle/enum inputs must be whole numbers. Finite out-of-range
@@ -569,15 +586,84 @@ are rejected. The dashboard stamps its monotonic nanoseconds plus the saved
 `event_lead_ms`; lead zero sends the exact string `"0"`. Senders supply neither
 a timestamp nor a sentinel. Incoming OSC bundle timetags are ignored.
 
-Parameters and point arguments pass through unchanged. Outside points suppress
-the dashboard's motion and catch-up frames for two seconds after the latest
-outside point message. Master duration uses §3.3's duration forms (bare numbers
+Parameters and point arguments pass through unchanged. The dashboard sends its
+authored points only while it drives them. An outside point message, or a Show
+step's, makes its sender the driver. From then the dashboard sends no authored
+motion, edit or clear, and a device's catch-up frame (§4.1) carries the set the
+fleet was last sent, not the authored one. The operator takes the points back in
+the Seats tab, which sends one full frame of the authored set; the tab offers
+this once an outside sender has been silent for two seconds. Master duration uses §3.3's duration forms (bare numbers
 are ms). Its destination persists before the ramp starts; intermediate steps
 update the dashboard, and any new master value from UI or OSC cancels the fade.
 
 Rejections and event clamps have no OSC reply. They enter a runtime-only ring
 of the last 50 entries (time, sender IP, address, kind and reason), exposed in
 dashboard state as `osc_input: {port, recent}`; restart clears it.
+
+**Self-description (OSCQuery).** The dashboard describes this input over HTTP on TCP **5552**,
+following the OSCQuery proposal. The listener binds every interface, as the UDP input does,
+whatever `--host` says; `--oscquery-port` overrides the port for isolated tests. A GET of a
+path returns the node at that OSC address and its subtree as JSON; `?HOST_INFO` returns the
+host information; one attribute name (`?VALUE`, `?RANGE`, …) returns that attribute. An
+address the tree doesn't list answers 404, an attribute the node doesn't carry 204, and an
+unrecognised attribute 400. The surface is read-only: no HTTP request changes state or sends
+OSC. There is no WebSocket and no LISTEN. While the HTTP listener is up, the dashboard
+advertises its bound TCP port over mDNS as `_oscjson._tcp.local.`, instance name `bopOS`
+(renamed automatically if the name is taken). `--no-oscquery-mdns` disables advertising for
+isolated tests. An advertisement failure is logged and raised as a dashboard notice;
+the HTTP description and UDP input keep working. Stop withdraws the advertisement.
+HOST_INFO names UDP and the bound input port. A port that cannot be bound is logged and raised as a dashboard notice; the
+input itself is unaffected.
+
+The tree lists literal addresses this port accepts when the request arrives: `/bop/master`,
+`/bop/mute`, `/bop/lead`, `/point`, `/point/clear`, and for each listed target
+`/<target>/<identity>` for every parameter and event the active
+manifest declares. Listed targets are `all`, every group by name and every Seat by number.
+The tree is a subset of what the port accepts: `g<id>` selectors, Seat numbers with no Seat,
+explicit `/p/` and `/e/` forms and `/pt` stay valid and unlisted. Each request builds the tree from current
+state, so it follows the patch, the groups and the Seats. With no active manifest (the fleet
+manifest failed to load, or Patch Edit has no patch open) the targets are listed with nothing
+under them.
+
+**Every listed target has the same subtree.** Under each target the same nodes appear in the
+same manifest tree order, parameters and events together without plane containers,
+with the same TYPE, ACCESS, RANGE and OVERLOADS; only the target's name in
+FULL_PATH, VALUE and DESCRIPTION differ. A client may read one target's subtree as the shape
+of all of them.
+
+The execution target appears only in descriptions, never in a path, and the listed targets
+are the same in Live, Simulation and Patch Edit. In Patch Edit the identities are the edited
+patch's, and only `all` and `0` reach the audition engine; the other targets stay accepted and
+silent, and the root description says so.
+
+Types are part of this contract, since clients match what they imported by address and TYPE.
+A float parameter publishes TYPE `f`, an int, toggle or enum parameter `i`, a text parameter
+`s`, each with ACCESS 3. A float parameter adds four OVERLOADS with ACCESS 2 for the §3.3
+forms that have a fixed signature: `ff` (value, milliseconds: fade to), `fff` (from, to,
+milliseconds), `s` (the word `stop`) and `ssfff` (`lfo`, shape, minimum, maximum, period in
+milliseconds). An int parameter adds `if`, `iif`, `s` and `ssiif`. The other §3.3 forms have
+no fixed signature; they are accepted as before and named in the parameter's DESCRIPTION.
+Toggle, enum and text parameters list no OVERLOADS; the §3.3 forms remain accepted on toggle
+and enum. An enum publishes its indices as VALS and its option names in DESCRIPTION. An event
+publishes its fields' tags at full arity (`f` for float, `i` for int, toggle and enum, `s`
+for text) with ACCESS 2 and no VALUE; an event with no fields publishes an empty TYPE.
+`/bop/master` is `f` with one overload `ff`; `/bop/mute` and `/bop/lead` are `i`; `/point` is
+`ifffi` and `/point/clear` is `i`.
+
+Every method and every OVERLOADS entry with a non-empty TYPE carries `ARGUMENT_NAMES`, an array
+with one string per type tag, in order, and HOST_INFO lists `"ARGUMENT_NAMES": true` in
+EXTENSIONS (an extension to the OSCQuery proposal, added 2026-12-09). An overload names its own
+tags and inherits nothing. A parameter names its one argument `value`; its overloads name
+`to, duration_ms`; `from, to, duration_ms`; `command`; and `command, shape, min, max,
+period_ms`. An event's names are its declared field names. `/bop/master` names `level` (its
+overload `level, duration_ms`), `/bop/mute` `muted`, `/bop/lead` `lead_ms`, `/point` `id, x, y,
+radius, falloff` and `/point/clear` `id`. Like TYPE, the names are part of this contract.
+
+A parameter carries VALUE when one is known: for a Seat, the value the dashboard stores for
+it or else the declared default; for `all` or a group, the value every member Seat shares,
+and none when they differ; in Patch Edit, the editor's values on `all` and `0` and none
+elsewhere. A parameter an LFO or a loop is driving carries none, and neither does one whose
+stored value is unknown or falls outside its published RANGE.
 
 ## 5. Identity, assignment, persistence
 
@@ -616,8 +702,8 @@ dashboard state as `osc_input: {port, recent}`; restart clears it.
   full set. A failed membership write retains the old in-memory and persisted
   set and has no receipt. Dashboard-side membership belongs to Seats, so it
   survives bind, unbind, and physical-device replacement.
-- **Persistence is required on persistent hosts.** The node stores its assignment
-  via the framework persistence store, so a fleet configured over the network runs
+- **Persistence is required on persistent hosts.** The node stores its assignment,
+  and the last master it heard (§4.1), via the framework persistence store, so a fleet configured over the network runs
   **standalone** after the network is taken down — dashboard-less, network-less
   operation is a first-class mode (active installations work this way today).
   The dashboard also keeps a persistent `uid → assignment` table for re-setup UX.
@@ -649,6 +735,7 @@ dashboard state as `osc_input: {port, recent}`; restart clears it.
     → /os/log-config <uid> <ok|err> <json>
 /all/os/to <uid> wifi-config <json>
     → /os/wifi-config <uid> <ok|err> <phase> <json>
+    → /os/report <json>    after an applied push, once the helper has finished
 /all/os/to <uid> io-scan       → /os/io-scan <uid> <io-json>
 /all/os/to <uid> io-write <json>
     → /os/io-write <uid> <ok|err> <json>
@@ -658,6 +745,7 @@ dashboard state as `osc_input: {port, recent}`; restart clears it.
     → /os/io-stream <uid> <ok|err> <json>       unicast receipt on 5550
 /io/stream <uid:string> <bundle:OSC blob>      leased values, unicast on 5551
 /os/io-error <uid> <name> <reason>  unsolicited, LAN broadcast to 5550
+/os/io <uid> <io-json>              unsolicited on change, LAN broadcast to 5550
 ```
 
 For one physical device, including an unassigned node, v1.5 uses
@@ -683,7 +771,7 @@ move to the uniform envelope.
   alarm**; leased development IO values use their separate port below.
 - `/os/report` returns the static facts as JSON: hostname, engine, has_i2c,
   has_wifi, audio_channels, screen, active patch, uptime, git-rev,
-  update_model, contract-version, the optional `release`, the sorted `groups` array, persistent
+  update_model, contract-version, the optional `release` and `provision`, the sorted `groups` array, persistent
   `device_enabled`, execution `mute_all`, effective `output_enabled`,
   persistent boolean `performance`, and the `audio`, `log`, redacted `wifi`,
   and `io` (§11) objects below. This
@@ -699,6 +787,15 @@ move to the uniform envelope.
   `/os/rev` receipt, `/system/rev` and the engine run context stay on the git
   short hash. Compare `release` values as `MAJOR.MINOR.PATCH` and ignore
   everything from `+` on when ordering.
+- **`provision` (v1.27)** is an optional object in the `/os/report` object,
+  `{"installed": <int>, "required": <int>}`, both non-negative. `installed` is
+  the level of the root-owned pieces last provisioned on the node; `required`
+  is the level its own framework checkout needs. An absent marker or
+  requirement file reads as 0, as `bopos update` reads them. `installed` below `required` means the framework is newer than its
+  root-owned pieces (a hand pull, say) and the node needs provisioning again;
+  a consumer may say so. A node that finds either level unreadable (not a
+  non-negative integer) omits the object rather than guess. Nodes that predate v1.27 omit it; a consumer
+  treats absence as "not reported".
 - **Performance (v1.21)** is the explicit global session switch, independent
   of Live / Simulation / Patch Edit and show playback. First installs start
   in development (`0`). Each node persists the value only on change and
@@ -834,7 +931,18 @@ or new reason token. The dashboard expires its own pending scan/write after
 refreshes the report. These deadlines do not change the wire vocabulary.
 
 Bridge errors also travel as unsolicited `/os/io-error <uid> <name> <reason>`
-on the normal fleet → dashboard path, LAN broadcast to 5550. The dashboard
+on the normal fleet → dashboard path, LAN broadcast to 5550.
+
+**Registry announcements (v1.27).** Whenever the node's cached IO object
+changes (a bridge registry or scan reply that differs from the one it holds),
+the node sends unsolicited `/os/io <uid> <io-json>` on the same path, LAN
+broadcast to 5550. `<io-json>` is the whole IO object, exactly as
+`/os/report.io` carries it. A repeat of the same object sends nothing. It is
+not a scan receipt: the dashboard replaces its copy of the device's IO facts
+and leaves any pending scan alone. Engine-start creation is the usual cause, so
+a host that asked for a report before the engine was ready still learns the
+modules the engine's manifest created. Old nodes never send it; old hosts
+ignore the unknown address. The dashboard
 stores the IO facts and receipts and broadcasts the observed state to clients.
 IO value streams use the dedicated port below; control replies and heartbeats
 remain on 5550. Performance enforcement is shared with §6.
@@ -935,13 +1043,13 @@ is reserved as a module name, alongside the existing bridge verbs.
 
 `/all/os/to <uid> wifi-config <json>` → `/os/wifi-config <uid> <ok|err>
 <phase> <json>`. The request is the complete ordered list of bopOS-managed
-WPA-Personal networks plus the Wi-Fi country; list order is priority.
-Each network carries `ssid`, `hidden`, `enabled` and `psk`, where `psk: null`
+WPA-Personal networks; list order is priority. bopOS does not manage the
+Wi-Fi country (v1.27, below). Each network carries `ssid`, `hidden`, `enabled` and `psk`, where `psk: null`
 keeps the device's existing secret. Invalid, partial or duplicate lists, and
 lists with no enabled network, reject whole. The node applies through a
 pre-provisioned argument-less privileged helper, replies, then lets the
 network manager re-evaluate; there is no rollback. Receipts and `/os/report`
-carry a redacted `wifi` object (`managed`, `country`, `active`, `networks`
+carry a redacted `wifi` object (`managed`, `active`, `networks`
 with `secret: true|false`, `unmanaged` SSIDs) and never a passphrase.
 **Trust:** the request travels as an installation-LAN broadcast like every
 exact-device verb, readable by any host on that network; it is intended for
@@ -949,18 +1057,33 @@ provisioning on an operator-controlled network only, and the dashboard
 warns before any send that carries a passphrase. Devices in the field
 join only hidden, passphrase-protected networks.
 
-The complete request has exactly `country` (an ISO 3166-1 alpha-2 code) and
-`networks` (an ordered array). Each row has exactly `ssid` (1–32 UTF-8 bytes,
-unique in the list), `hidden` and `enabled` (booleans), and `psk` (null or
-8–63 printable ASCII characters). Missing, extra or wrongly typed fields,
-unknown country codes, duplicate SSIDs, out-of-range values, no enabled
-network, or a null PSK without an existing device secret reject the whole
-request as `invalid`. Open networks, enterprise Wi-Fi, Ethernet and static
-IP settings are outside this form.
+The complete request has `networks` (an ordered array) and may also carry
+`country` (a string). Each row has exactly `ssid` (1–32 UTF-8 bytes, unique in
+the list), `hidden` and `enabled` (booleans), and `psk` (null or 8–63 printable
+ASCII characters). Missing, extra or wrongly typed fields, duplicate SSIDs,
+out-of-range values, no enabled network, or a null PSK without an existing
+device secret reject the whole request as `invalid`. Open networks,
+enterprise Wi-Fi, Ethernet and static IP settings are outside this form.
 
 ```json
-{"country":"GB","networks":[{"ssid":"show-1","hidden":true,"enabled":true,"psk":null}]}
+{"networks":[{"ssid":"show-1","hidden":true,"enabled":true,"psk":null}]}
 ```
+
+**No Wi-Fi country (v1.27).** bopOS neither sets nor reads the regulatory
+domain: it belongs to the router and the driver, and what the kernel shows
+(a code, `98`, `99` or `00`) never changes a node's Wi-Fi report. A current
+node ignores a request's `country`, whatever its value, and sends none in
+its receipts and reports. Consumers accept `country` in a `wifi` object
+present or absent and ignore it. **Mixed fleets:** a v1.0.0 node still
+requires `country` in the request, rejects the whole list without it, and
+runs `iw reg set` whenever it differs from the domain that node reads. So a
+current dashboard sends such a node exactly the `country` that node last
+reported, which it sees as no change, and sends a node that reports none
+no `country`. A v1.0.0 node reached by a current dashboard that has never
+seen a report from it (or whose report is `{"managed":false}`) gets no push.
+The reverse pairing is not supported: a v1.0.0 dashboard reads a current
+node's report, which has no `country`, as `{"managed":false}` and cannot push
+Wi-Fi to it, so update the dashboard before or with the nodes.
 
 Receipts use phases `applied`, `invalid`, `unavailable` (no Wi-Fi or no
 installed/authorized helper), or `failed` (helper/network manager refused).
@@ -968,7 +1091,7 @@ installed/authorized helper), or `failed` (helper/network manager refused).
 and report `wifi` field have the same redacted shape:
 
 ```json
-{"managed":true,"country":"GB","active":"workshop","networks":[{"ssid":"show-1","hidden":true,"enabled":true,"secret":true}],"unmanaged":["imager-net"]}
+{"managed":true,"active":"workshop","networks":[{"ssid":"show-1","hidden":true,"enabled":true,"secret":true}],"unmanaged":["imager-net"]}
 ```
 
 `active` is the currently joined SSID or null. Without Wi-Fi or a helper the
@@ -981,6 +1104,15 @@ enter process arguments, node config or persistence, reports, receipts,
 dashboard console taps, public WebSocket state, project or venue files.
 After `applied`, a network change may briefly drop the device; its returning
 heartbeat confirms it is back. Recovery is physical, without rollback.
+
+**Outcome report (v1.27).** The `applied` receipt is sent once the profiles
+are saved, before the helper loads them, so its JSON
+describes the request. Once the helper has exited (activation done, failed or
+timed out), the node sends its full `/os/report` to the requester, as a
+`/<id>/os/report` reply would. Its `wifi` field is the node's observed state,
+so a push that didn't take effect is visible without another request. Refused
+pushes (`err` receipts) send no report: their receipt already carries the
+observed state.
 
 ## 7. Admin and convergence (`/os/*` verbs)
 
@@ -1039,31 +1171,49 @@ A patch ships **`bopos.patch.json`** in its patch root:
 
 ```json
 { "engine": "pd", "entrypoint": "main.pd",
-  "params": [
+  "controls": [
     {"path":["instrument","marimba"], "name":"gain", "kind":"float", "min":0, "max":1, "default":0.75, "dashboard":true},
     {"name":"backing", "kind":"float", "min":0, "max":1, "default":0.8},
-    {"name":"echo",    "kind":"toggle", "default":0} ],
-  "events": [
-    {"name":"snap", "fields":[], "description":"Fire the snap gesture"} ],
+    {"name":"echo",    "kind":"toggle", "default":0},
+    {"name":"snap", "kind":"event", "fields":[], "description":"Fire the snap gesture"} ],
   "caps": ["screen"], "slots": ["samplepacks"] }
 ```
 
 - The manifest is the single source of truth for *what starts this patch*
   (engine/entrypoint — PD is the reference engine, not the required one) and
-  *what can be controlled* (params). It is diffable, git-friendly, and
+  *what can be controlled* (parameters and events). It is diffable, git-friendly, and
   agent-writable.
 - A valid manifest is required. Missing or invalid `bopos.patch.json` fails
   launch loudly; there is no undeclared `main.pd` fallback. Patch-level
   `bopos.config` is retired; the framework's node-level root `bopos.config`
   is unrelated and remains valid.
+- **One ordered `controls` list (v1.27, 2026-11-29).** A parameter entry
+  carries one of the five parameter kinds below; an event carries `kind: "event"`.
+  Order is presentation only and never reaches the wire. A tree shows the
+  entries at a path in list order, then its sub-nodes in first-appearance
+  order. If a node is both a control and a container, it keeps the container's
+  first position in the tree. A reorder saves the tree read from top to bottom. Parameter and event identities
+  are unique across both planes (v1.28); an identity cannot be declared as both.
+- **`description` (v1.28).** A parameter, an event or an event field may carry an optional
+  `description`: one line of plain text, 1–200 characters. It is presentation
+  only and never reaches a node's behaviour; the §4.3 OSCQuery tree shows it.
+- The legacy two-array form (`params`, `events`, without `controls`) still
+  loads as events followed by parameters. Changed saves write `controls`
+  only. A save with no semantic change preserves the original file bytes,
+  including its form and formatting. Combining `controls` with either
+  legacy array is invalid. The historical parameter-schema fingerprint
+  (§15, v1.17) remains stable for an unchanged declaration set: order and the
+  manifest form do not enter its identity-sorted projection; the host-side
+  saved-parameter facility remains retired (§8.1).
 - bopos.py serves it verbatim: `/<id>/os/params` → `/os/params <json>` (unicast).
 - `name` is the leaf parameter segment. Optional `path` is an array of parent
   segments; the canonical public identity is their slash-joined sequence plus
   `name` (for example `instrument/marimba/gain`). `name` and every `path`
   entry match `[A-Za-z0-9_-]+` exactly. There is no escaping, normalization,
   dot syntax, or slash syntax inside a segment. A qualified identity is at
-  most eight segments and 255 ASCII bytes, and must be unique in its manifest;
-  duplicate leaves in distinct paths are legal. The retired presentation-only
+  most eight segments and 255 ASCII bytes, and must be unique across parameters and events. Its first
+  segment cannot be `os`, `io`, `sync`, `e` or `p` (v1.28), so the outside
+  input can always use the short address. Duplicate leaves in distinct paths are legal. The retired presentation-only
   `group` field is ignored when loading old manifests and stripped on save;
   an absent `path` is simply flat.
 - An omitted or empty `path` retains byte-for-behavior compatibility: `gain`
@@ -1113,8 +1263,8 @@ A patch ships **`bopos.patch.json`** in its patch root:
   **derived** from the option count (`0`…`n-1`); an authored pair that
   disagrees is invalid, so a saved manifest round-trips. Only the control
   surface reads the labels.
-- **`events` (optional; typed fields in v1.22):** a top-level list beside
-  `params`, each `{"name": …, "path": […], "fields": […], "dashboard": bool}`.
+- **Events (typed fields in v1.22):** entries in `controls`, each
+  `{"kind": "event", "name": …, "path": […], "fields": […], "dashboard": bool}`.
   Identity qualifies exactly like a param; `/p/*` and `/e/*` are distinct planes.
   `fields` may be empty or absent (a momentary named fire), with at most 16
   entries. Each field is a param declaration without `path` or `dashboard`:
@@ -1192,8 +1342,10 @@ joins the job.
 /<id>/os/store <key> <values…>        /<id>/os/load <key>  →  /os/load <key> <values…>
 ```
 
-Python persists, engine gets values back on load. This store also holds the node's
-assignment (§5). PD-side state that persists today migrates here so persistence is
+Python persists, engine gets values back on load. This store also holds the
+framework's own keys, which share its keyspace: `assignment` (§5), `groups`,
+`device_enabled` and, from v1.27, `os.master` (§4.1). A patch should prefix its
+own keys so they can't collide with these. PD-side state that persists today migrates here so persistence is
 engine-agnostic.
 
 ## 11. IO plane (`/io/*`)
@@ -1423,3 +1575,5 @@ revision are not part of this repository.
 | 1.24 | 2026-11-04 | Keyboard and pointer input on the IO plane (§2, §11): the bridge always reads USB/Bluetooth keyboards and mice, outside the manifest, and sends `/io/key <name> <1\|0>` and `/io/mouse` buttons, `xy` 0–1, `move`, `wheel`/`hwheel` to the engine on localhost 6662 as events. HID moves from engine to framework; `key` and `mouse` become reserved module names. Patch Edit's simulated input sends the same grammar. Localhost only; no LAN wire, port or manifest change. | Bob, in session 2026-11-04 |
 | 1.25 am. | 2026-11-11 | Editorial (§3.3): tempo and transport no longer cite a dropped planning thread; musical time belongs to the sender, such as an outside sequencer on the §4.3 input. No wire, grammar or version change. | Bob, in session 2026-11-11 |
 | 1.26 | 2026-11-12 | `/os/report` gains an optional string `release` (§4.2): the node's display version, such as `1.0.0` or `1.0.0+dev.12.gabc1234`. Purely additive: old nodes omit it and consumers read absence as "not reported". Heartbeat `version`, `git_rev`, `/os/rev`, `/system/rev` and the engine run context are unchanged and keep the git short hash. | Bob, 2026-11-12 |
+| 1.27 | 2026-11-24 | Unsolicited `/os/io <uid> <io-json>` (§6, §11): the node announces each change to its cached IO object, LAN broadcast to 5550 beside `/os/io-error`, so a host's copy can't stay stale after engine-start creation. Wi-Fi outcome report (§6): after an `applied` `wifi-config` push, once the helper has exited, the node sends its full `/os/report` to the requester, so the host sees the observed Wi-Fi state rather than the requested one the receipt carries. No Wi-Fi country (§6): a node never sets or reads the regulatory domain, so the `wifi-config` request's `country` becomes optional and ignored, and the `wifi` object drops `country` (consumers accept it present or absent). A v1.0.0 node still requires `country` in the request and re-sets the domain when it differs, so a current dashboard sends it the country that node last reported, and a current node none. Held master (§4.1, §4.2, §5, §10; 2026-11-25): a node keeps the last master it heard and stores it under `os.master` on a persistent host; a starting engine gets the stored value in its launch run context (PD `bopos-master` in `-send`, other engines `BOPOS_MASTER`) and the held value after `/config` and on engine-ready replay for each new engine instance; a node that has heard none sends none, leaving the engine's 1.0. A dashboard sends `/all/os/master` when any device appears, bound or not. No wire shape changes. Provision report (§6, 2026-11-25): `/os/report` gains the optional `provision` object, installed and required provision levels, so a host can say when a node needs provisioning again. Ordered controls (§8, 2026-11-29): one `controls` list replaces `params` and `events`; an event carries `kind: "event"`. The two-array form still loads, changed saves normalize to `controls`, and no-change saves preserve bytes. Order is presentation only; addresses, planes and the parameter-schema fingerprint stay unchanged. The `controls` form requires v1.1.0 nodes: a v1.0.0 node silently reads it as no declared parameters, passes `/p/*` raw without fades, loops or LFOs, and keeps no static values for engine-ready replay. Update all nodes before saving patches in the editor or pushing a `controls` manifest; legacy two-array manifests work on both releases. The other additions remain compatible: old nodes send neither announcement and old hosts ignore `/os/io` and take the report as any other. Outside points (§4.3, 2026-12-04): outside points no longer hand back to the dashboard after two seconds of silence. The last sender keeps the fleet's points until the operator takes them back in the Seats tab; catch-up carries the set last sent. Dashboard behaviour only; nodes and wire forms are unchanged. Point aliases (§3, §4.3, 2026-12-04): the input port accepts `/point` and `/pt` and forwards `/pt` to the fleet; nodes keep handling only `/pt`. | Bob, 2026-11-24: "option A."; "W1, fold into 1.27"; "pis shouldn't care" about country. Held master: Bob, 2026-11-25, "let's go with option A". Provision report: Bob, 2026-11-25, "Let's add node reporting its provision level". Ordered controls: Bob, 2026-11-29, option (a), legacy loading retained. Outside points: Bob, 2026-12-04, on the design: "design looks good", with every recommendation ratified, including the driver keeping the points. Point aliases: Bob, 2026-12-04, "/point is fine when controlling bopOS (ie from qtable). /pt shorthand should still work. boxes only need /pt." |
+| 1.28 | 2026-12-06 | OSCQuery self-description of the outside input (§4, §4.3, §8): the dashboard serves a read-only HTTP/JSON tree of the addresses the input accepts on TCP 5552, on every interface (`--oscquery-port` overrides it for tests), beside the UDP input. Every listed target (`all`, each group by name, each Seat by number) has the same subtree at `/<target>/<identity>`, with parameters and events together in manifest tree order; identities are unique across both planes and cannot start with a reserved segment (`os`, `io`, `sync`, `e`, `p`). The published types are part of the contract. No WebSocket or LISTEN. The listener advertises its bound port over mDNS (`_oscjson._tcp.local.`, instance `bopOS`, renamed on a clash); `--no-oscquery-mdns` disables advertising for tests. An advertisement failure is a notice, and HTTP and UDP keep working. `pt` and `point` become reserved group names, repaired through the existing adoption notice. A parameter, event or event field may carry an optional one-line `description` (§8). The outside input's UDP wire is unchanged. Nodes on this release refuse a manifest with an identity shared across parameters and events or a reserved first segment (`os`, `io`, `sync`, `e`, `p`); v1.1.0 nodes accept the same manifest. `tools/simfleet.py` and device wire forms do not change. Added 2026-12-09, before release (`18-oscquery-argument-names`, at Bob's word): every method and overload carries `ARGUMENT_NAMES`, one name per type tag, and HOST_INFO advertises it in EXTENSIONS (§4.3); the UDP wire is unchanged. | Bob, ratified 2026-12-06 |

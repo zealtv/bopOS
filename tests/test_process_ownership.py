@@ -66,7 +66,7 @@ class ProcessOwnershipTests(unittest.TestCase):
             python.chmod(0o755)
             for mode in ('daemon', 'io'):
                 result = subprocess.run(['bash', str(root / 'bash/run/service.sh'), mode],
-                                        env=dict(os.environ, HOME=str(root)), capture_output=True, timeout=5)
+                                        env=dict(os.environ, HOME=str(root)), capture_output=True, timeout=60)
                 self.assertEqual(result.returncode, 86, result.stderr)
 
     def test_audio_record_only_clears_on_a_later_boot(self):

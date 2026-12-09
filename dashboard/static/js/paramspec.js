@@ -105,7 +105,7 @@
     return parsed.segments.reduce((total, segment) => total + segment.duration.ms, 0);
   }
 
-  function phaseAnchor(entry, parsed, nowMs = Date.now()) {
+  function phaseAnchor(entry, parsed, nowMs = window.HostClock?.now() ?? Date.now()) {
     const periodMs = totalDuration(parsed);
     if (!(periodMs > 0)) return {elapsedMs: 0, periodMs: 0};
     const sentAtMs = Number(entry?.sent_at) * 1000;

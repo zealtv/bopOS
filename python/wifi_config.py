@@ -1,11 +1,26 @@
 """Strict Wi-Fi wire validation and redacted state; no network backend here."""
 import json
+import re
 import subprocess
 import select
 
-# ISO 3166-1 alpha-2, from the public-domain IANA iso3166.tab (2025-07-01).
-COUNTRIES = frozenset("AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW".split())
+# bopOS does not manage the Wi-Fi country (the router's domain is its own; Bob,
+# 2026-11-24). A v1.0.0 node still requires a two-letter `country` in the
+# request and re-sets the domain when it differs from its own, so the dashboard
+# echoes back the code such a node last reported. Nothing else reads it.
+LEGACY_COUNTRY = re.compile(r"[A-Z]{2}\Z")
+
 HELPER = "/usr/local/sbin/bopos-set-wifi"
+# How long the node waits for the helper to activate after its receipt. The
+# helper's handover bounds sit under it (bopos-set-wifi ACTIVATE_SECONDS).
+ACTIVATION_WAIT_SECONDS = 120
+# The helper's fixed stderr lines after the receipt. Only an exact match reaches
+# the node's journal: anything else the helper might write is dropped unread.
+HELPER_NOTES = frozenset({
+    "bopos-set-wifi: handover failed; old profile restored",
+    "bopos-set-wifi: handover failed; old profile not restored",
+    "bopos-set-wifi: replacement inactive after delete",
+})
 
 
 def ssid(value):
@@ -20,10 +35,25 @@ def ssid(value):
     return value
 
 
+def legacy_country(value):
+    """The country a v1.0.0 node reports, or None (a current node reports none)."""
+    if isinstance(value, dict) and value.get("managed") is True:
+        country = value.get("country")
+        if isinstance(country, str) and LEGACY_COUNTRY.match(country):
+            return country
+    return None
+
+
 def validate(value, existing=None):
-    if not isinstance(value, dict) or set(value) != {"country", "networks"}:
+    """A request carries `networks`, plus an optional `country` that is ignored.
+
+    The country stays accepted so a v1.0.0 dashboard can still address a current
+    node. It is never kept: the result holds only the networks.
+    """
+    if (not isinstance(value, dict) or "networks" not in value
+            or set(value) - {"country", "networks"}):
         raise ValueError("invalid")
-    if not isinstance(value["country"], str) or value["country"] not in COUNTRIES:
+    if "country" in value and not isinstance(value["country"], str):
         raise ValueError("invalid")
     if not isinstance(value["networks"], list):
         raise ValueError("invalid")
@@ -44,22 +74,23 @@ def validate(value, existing=None):
         result.append(dict(ssid=name, hidden=row["hidden"], enabled=row["enabled"], psk=secret))
     if not any(row["enabled"] for row in result):
         raise ValueError("invalid")
-    return {"country": value["country"], "networks": result}
+    return {"networks": result}
 
 
 def metadata(config):
-    return {"country": config["country"], "networks": [
+    return {"networks": [
         {key: row[key] for key in ("ssid", "hidden", "enabled")}
         for row in config["networks"]]}
 
 
 def clean_list(value):
-    """Stored authoring list may be empty; never retain extra fields/secrets."""
-    if not isinstance(value, dict) or not isinstance(value.get("country"), str) or value.get("country") not in COUNTRIES:
-        return {"country": "GB", "networks": []}
-    rows = value.get("networks")
-    if not isinstance(rows, list):
-        return {"country": "GB", "networks": []}
+    """Stored authoring list may be empty; never retain extra fields/secrets.
+
+    Files written before the country was dropped still carry one; it is ignored.
+    """
+    if not isinstance(value, dict) or not isinstance(value.get("networks"), list):
+        return {"networks": []}
+    rows = value["networks"]
     cleaned, seen = [], set()
     for row in rows:
         try:
@@ -67,20 +98,45 @@ def clean_list(value):
             if name in seen or type(row.get("hidden")) is not bool or type(row.get("enabled")) is not bool:
                 raise ValueError("invalid")
         except (ValueError, AttributeError):
-            return {"country": "GB", "networks": []}
+            return {"networks": []}
         seen.add(name)
         cleaned.append({"ssid": name, "hidden": row["hidden"], "enabled": row["enabled"]})
-    return {"country": value["country"], "networks": cleaned}
+    return {"networks": cleaned}
+
+
+# v1.0.0 dashboards require a stored `country` and show an empty Wi-Fi list
+# without one, so every stored list carries one until the next major release.
+# A file that already has a country keeps it (a v1.0.0 dashboard opening it
+# would otherwise read this placeholder as a real choice and push it); a file
+# with none gets the placeholder. Nothing reads it: no node or dashboard of
+# this release sends, shows, compares or acts on it (Bob, 2026-11-24).
+STORED_PLACEHOLDER_COUNTRY = "GB"
+
+
+def stored_country(value):
+    """The two-letter country a loaded Wi-Fi list carries, or None."""
+    country = value.get("country") if isinstance(value, dict) else None
+    return country if isinstance(country, str) and LEGACY_COUNTRY.match(country) else None
+
+
+def stored_list(value, country=None):
+    """The list as written to a project file: the authoring list plus a country.
+
+    `country` is the one the file was loaded with, if any; without it the
+    placeholder is written.
+    """
+    return dict(clean_list(value), country=stored_country({"country": country})
+                or STORED_PLACEHOLDER_COUNTRY)
 
 
 def redacted(value):
-    """Project a helper/node observation onto the exact public Wi-Fi schema."""
+    """Project a helper/node observation onto the exact public Wi-Fi schema.
+
+    A country in the observation (a v1.0.0 node sends one) is dropped.
+    """
     if not isinstance(value, dict) or value.get("managed") is not True:
         return {"managed": False}
     try:
-        country = value["country"]
-        if not isinstance(country, str) or country not in COUNTRIES:
-            raise ValueError("invalid")
         active = value["active"]
         if active is not None:
             ssid(active)
@@ -93,7 +149,7 @@ def redacted(value):
                 raise ValueError("invalid")
             seen.add(name)
             rows.append({key: row[key] for key in ("ssid", "hidden", "enabled", "secret")})
-        return {"managed": True, "country": country, "active": active,
+        return {"managed": True, "active": active,
                 "networks": rows, "unmanaged": [ssid(name) for name in value["unmanaged"]]}
     except (ValueError, KeyError, TypeError):
         return {"managed": False}
@@ -149,7 +205,7 @@ def apply(payload, helper=HELPER, receipt=None):
 
 def _apply_with_receipt(config, helper, observed, finish):
     with subprocess.Popen(["sudo", "-n", helper], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True) as process:
         try:
             process.stdin.write(json.dumps(config) + "\n")
@@ -165,12 +221,21 @@ def _apply_with_receipt(config, helper, observed, finish):
                 result = finish("ok", "applied", state)
                 process.stdin.close()
                 try:
-                    process.wait(timeout=120)
+                    code = process.wait(timeout=ACTIVATION_WAIT_SECONDS)
                 except subprocess.TimeoutExpired:
                     # The applied receipt confirms persisted profiles. Loading
                     # is deliberately later and cannot change that receipt.
                     process.kill()
                     process.wait()
+                    print("Wi-Fi helper killed after %d s" % ACTIVATION_WAIT_SECONDS, flush=True)
+                    return result
+                if code:
+                    # The receipt is out; the node's journal is where this goes
+                    # (4: handover failed, old profile kept; 5: replacement lost).
+                    print("Wi-Fi helper exited %d" % code, flush=True)
+                    for line in process.stderr.read(4096).splitlines():
+                        if line in HELPER_NOTES:
+                            print(line, flush=True)
                 return result
             process.stdin.close()
             code = process.wait(timeout=15)

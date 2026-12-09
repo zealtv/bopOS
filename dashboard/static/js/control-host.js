@@ -45,7 +45,16 @@
 
   function sortCards() {
     cards.sort(compare);
-    cards.forEach(card => stage.appendChild(card.surface.element));
+    // Move a card only when the order actually changed. appendChild of a node
+    // that is already in place still detaches and reinserts it, which blurs
+    // anything focused inside and ends a pointer drag on a slider: every
+    // `state` echo of a slider's own send used to do exactly that
+    // (bug-1-slider-drag).
+    const wanted = cards.map(card => card.surface.element);
+    const placed = [...stage.children].filter(node => wanted.includes(node));
+    if (wanted.some((node, index) => placed[index] !== node)) {
+      wanted.forEach(node => stage.appendChild(node));
+    }
     if (cards.length) {
       stage.style.setProperty(
         "--target-grid-max",

@@ -3,7 +3,7 @@
 const ws = new BopSocket("/ws");
 
 ws.on("connection", (connected) => {
-  $("#ws-status").textContent = connected ? "connected" : "disconnected";
+  $("#ws-status").textContent = connected ? "Connected" : "Disconnected";
   $("#ws-status").className = connected ? "online" : "offline";
 });
 ws.on("state", (data) => {
@@ -28,11 +28,16 @@ ws.on("state", (data) => {
   installation = data;
   muted = !!data.muted;
   master = Number(data.master ?? 1);
-  reconcileSelection();
-  reconcileGroupView();
-  render();
-  const loading = $("#initial-loading");
-  if (loading) loading.hidden = true;
+  // A render that throws must not leave the loading overlay up for good: the
+  // error still surfaces, but the operator sees the page rather than a spinner.
+  try {
+    reconcileSelection();
+    reconcileGroupView();
+    render();
+  } finally {
+    const loading = $("#initial-loading");
+    if (loading) loading.hidden = true;
+  }
 });
 ws.on("device_update", (data) => {
   if (data && data.devices) installation = data;
@@ -69,8 +74,7 @@ ws.on("manifest_saved", (data) => {
   if (patch && patch === editorPatchChoice) {
     manifestDraft = {
       patch,
-      params: structuredClone(declarations),
-      events: structuredClone(data.events || []),
+      controls: structuredClone(manifestControls(data.controls, declarations, data.events)),
       io_modules: structuredClone(data.io_modules || []),
     };
     manifestBaseline = structuredClone(manifestDraft);
@@ -79,6 +83,7 @@ ws.on("manifest_saved", (data) => {
   if (installation.editor && installation.editor.patch === patch) {
     installation.editor.declarations = structuredClone(declarations);
     installation.editor.events = structuredClone(data.events || []);
+    installation.editor.controls = structuredClone(manifestControls(data.controls, declarations, data.events));
     installation.editor.io_modules = structuredClone(data.io_modules || []);
   }
   const warnings = (data?.warnings || [data?.pd_receive_warning]).filter(Boolean);
@@ -146,6 +151,7 @@ ws.on("editor_point_element", (data) => {
   Spatial.renderEditor(installation.editor, ws);
 });
 ws.on("point_frame", (data) => Spatial.frame(data.points || {}));
+ws.on("observed_points", (data) => Spatial.observe(data));
 ws.on("editor_event_fired", (data) => {
   const status = $("#editor-event-status");
   if (!status) return;

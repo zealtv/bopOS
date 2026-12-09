@@ -333,7 +333,7 @@
   }
 
   function iconButton(action, uid, glyph, label, stateClass = "", disabled = false) {
-    return `<button class="show-icon-button${stateClass}" data-show-action="${action}" data-show-uid="${uid}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" ${disabled ? "disabled" : ""}><span class="show-glyph show-glyph-${glyph}" aria-hidden="true"></span></button>`;
+    return `<button class="show-icon-button${stateClass}" data-show-action="${action}" data-show-uid="${uid}" ${Tip.attrs(label, {control: true})} aria-label="${escapeHtml(label)}" ${disabled ? "disabled" : ""}><span class="show-glyph show-glyph-${glyph}" aria-hidden="true"></span></button>`;
   }
 
   function stepTransport(step) {
@@ -360,7 +360,7 @@
       const presentation = pillPresentation(message);
       const label = messageLabel(message);
       const title = `${presentation.label}: ${message.address || ""} -> ${terseTargets(message)}`;
-      return `<button class="show-message-pill${pillColourClass(message)}${selected}" data-show-message-focus="${escapeHtml(message.uid)}" data-show-step="${escapeHtml(step.uid)}" data-drag-message="${escapeHtml(message.uid)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(`${presentation.label}: ${label}`)}"><span class="show-pill-drag" aria-hidden="true">⋮</span><span class="show-pill-kind" aria-hidden="true">${presentation.code}</span><span class="show-pill-label">${escapeHtml(label)}</span></button>`;
+      return `<button class="show-message-pill${pillColourClass(message)}${selected}" data-show-message-focus="${escapeHtml(message.uid)}" data-show-step="${escapeHtml(step.uid)}" data-drag-message="${escapeHtml(message.uid)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(`${presentation.label}: ${label}`)}"><span class="show-pill-drag" aria-hidden="true"><span class="show-glyph show-glyph-grip show-glyph-grip-1"></span></span><span class="show-pill-kind" aria-hidden="true">${presentation.code}</span><span class="show-pill-label">${escapeHtml(label)}</span></button>`;
     }).join("");
   }
 
@@ -369,7 +369,7 @@
     const named = item.alias && item.alias.trim();
     const dragLabel = named ? `Drag section: ${item.alias.trim()}` : "Drag section divider";
     const rowLabel = named ? `Section divider: ${item.alias.trim()}` : "Section divider";
-    const handle = `<button type="button" class="show-drag-handle show-divider-drag" data-drag-item="${escapeHtml(item.uid)}" aria-label="${escapeHtml(dragLabel)}">⋮⋮</button>`;
+    const handle = `<button type="button" class="show-drag-handle show-divider-drag" data-drag-item="${escapeHtml(item.uid)}" aria-label="${escapeHtml(dragLabel)}"><span class="show-glyph show-glyph-grip" aria-hidden="true"></span></button>`;
     // Named divider (stitch 04): the name centred with horizontal rule lines
     // flanking it (wireframes.html). Unnamed: exactly today's plain gradient
     // rule -- same markup as before, no name/line spans.
@@ -401,7 +401,7 @@
       ? '<span class="show-goto-missing" title="goto target no longer exists; stopped">goto?</span>' : "";
     return `<div class="show-step-row show-step-${escapeHtml(stateName)}${selected}${playing}${armed}" data-show-step-row="${escapeHtml(step.uid)}" data-show-index="${index}" role="row" tabindex="0">
       ${progress}
-      <button type="button" class="show-drag-handle" data-drag-item="${escapeHtml(step.uid)}" aria-label="Drag ${escapeHtml(stepLabel(step))}">⋮⋮</button>
+      <button type="button" class="show-drag-handle" data-drag-item="${escapeHtml(step.uid)}" aria-label="Drag ${escapeHtml(stepLabel(step))}"><span class="show-glyph show-glyph-grip" aria-hidden="true"></span></button>
       <div class="show-step-transport">${stepTransport(step)}</div>
       <strong class="show-step-alias" title="${escapeHtml(stepLabel(step))}">${escapeHtml(stepLabel(step))}</strong>
       <div class="show-message-pills">${messagePills(step)}</div>
@@ -426,12 +426,12 @@
       : activeState === "paused" ? `Resume ${stepLabel(activeStep)}`
       : `Play ${stepLabel(stepByUid(startUid))}`;
     return `<div class="show-transport-strip">
-      <h2>${escapeHtml(show.name || "Show")}</h2>
+      <h2 class="title-tab">${escapeHtml(show.name || "Show")}</h2>
       <div class="show-transport-actions">
         ${iconButton(playAction, escapeHtml(playUid || ""), playGlyph, playLabel, " show-global-transport", !playUid)}
         ${iconButton("step_stop", escapeHtml(activeUid || ""), "stop", activeStep ? `Stop ${stepLabel(activeStep)}` : "Stop active step", " show-global-transport", !activeUid)}
         ${iconButton("step_trigger_next", escapeHtml(activeUid || ""), "next", activeStep ? `Trigger next action for ${stepLabel(activeStep)}` : "Trigger next action", " show-global-transport", !activeUid)}
-        ${allSteps().length ? `<button type="button" class="danger" data-show-clear ${activeUid ? "disabled" : ""}>Clear Show…</button>` : ""}
+        ${allSteps().length ? `<button type="button" class="btn-danger" data-show-clear ${activeUid ? "disabled" : ""}>Clear Show…</button>` : ""}
       </div>
     </div>`;
   }
@@ -471,7 +471,7 @@
   const ADD_DIVIDER_GLYPH = "╱";
 
   function editBarButton(action, glyph, label, fullLabel, disabled) {
-    return `<button type="button" class="show-edit-bar-button" data-edit-bar-action="${action}" title="${escapeHtml(fullLabel)}" aria-label="${escapeHtml(fullLabel)}" ${disabled ? "disabled" : ""}><span class="show-edit-bar-glyph" aria-hidden="true">${glyph}</span><span class="show-edit-bar-label">${escapeHtml(label)}</span></button>`;
+    return `<button type="button" class="show-edit-bar-button ${action === "delete" ? "btn-danger" : action === "add-step" ? "" : "btn-quiet"}" data-edit-bar-action="${action}" ${Tip.attrs(fullLabel, {control: true})} aria-label="${escapeHtml(fullLabel)}" ${disabled ? "disabled" : ""}><span class="show-edit-bar-glyph" aria-hidden="true">${glyph}</span><span class="show-edit-bar-label">${escapeHtml(label)}</span></button>`;
   }
 
   function renderEditBar() {
@@ -491,10 +491,10 @@
 
   function renderInspectorSidebar() {
     if (!inspectorOpen) {
-      return `<button type="button" class="show-inspector-rail" data-inspector-toggle aria-expanded="false" aria-controls="show-inspector" title="Show inspector" aria-label="Show inspector"><span class="show-inspector-rail-label">Inspector</span></button>`;
+      return `<button type="button" class="show-inspector-rail" data-inspector-toggle aria-expanded="false" aria-controls="show-inspector" ${Tip.attrs("Show inspector", {control: true})} aria-label="Show inspector"><span class="show-inspector-rail-label">Inspector</span></button>`;
     }
     return `<div class="show-inspector-panel">
-        <button type="button" class="show-inspector-toggle" data-inspector-toggle aria-expanded="true" aria-controls="show-inspector" title="Hide inspector" aria-label="Hide inspector"><span aria-hidden="true">›</span></button>
+        <button type="button" class="show-inspector-toggle" data-inspector-toggle aria-expanded="true" aria-controls="show-inspector" ${Tip.attrs("Hide inspector", {control: true})} aria-label="Hide inspector"><span aria-hidden="true">▸</span></button>
         ${renderInspector()}
       </div>`;
   }
@@ -744,14 +744,21 @@
     </section>`;
   }
 
+  const POINT_FALLOFFS = ["linear", "smooth", "gauss"];
+  const POINT_DEFAULT_FALLOFF = 1;
+
   function renderPointBuilder(message) {
     const args = message.address === "/pt" ? message.args || [] : [];
+    // Wire enum, contract 4.1: 0 linear, 1 smooth, 2 gauss. An out-of-range saved value reads as smooth.
+    const saved = Number(args[4]?.value);
+    const falloff = POINT_FALLOFFS[saved] ? saved : POINT_DEFAULT_FALLOFF;
     return `<section class="show-inspector-section show-point-builder" data-payload-builder="point">
-      <label>element <input data-point-field="element" type="number" min="0" step="1" value="${escapeHtml(numberAttr(args[0]?.value, 0))}"></label>
+      <label>id <input data-point-field="id" type="number" min="0" step="1" value="${escapeHtml(numberAttr(args[0]?.value, 0))}"></label>
       <label>x <input data-point-field="x" type="number" step="0.01" value="${escapeHtml(numberAttr(args[1]?.value, 0))}"></label>
       <label>y <input data-point-field="y" type="number" step="0.01" value="${escapeHtml(numberAttr(args[2]?.value, 0))}"></label>
       <label>radius <input data-point-field="r" type="number" min="0" step="0.01" value="${escapeHtml(numberAttr(args[3]?.value, 1))}"></label>
-      <label>enabled <input data-point-field="enabled" type="number" min="0" max="1" step="1" value="${escapeHtml(numberAttr(args[4]?.value, 1))}"></label>
+      <label>falloff <select data-point-field="falloff">${POINT_FALLOFFS.map((name, value) =>
+        `<option value="${value}" ${value === falloff ? "selected" : ""}>${name}</option>`).join("")}</select></label>
     </section>`;
   }
 
@@ -1331,8 +1338,8 @@
         const values = {};
         messageEditor.querySelectorAll("[data-point-field]").forEach(input => values[input.dataset.pointField] = input.value);
         updateMessage(message.uid, {address: "/pt", args: [
-          typedArg("i", values.element), typedArg("f", values.x), typedArg("f", values.y),
-          typedArg("f", values.r), typedArg("i", values.enabled),
+          typedArg("i", values.id), typedArg("f", values.x), typedArg("f", values.y),
+          typedArg("f", values.r), typedArg("i", values.falloff),
         ]});
       }
       if (event.target.id === "show-raw-address") updateMessage(message.uid, {address: event.target.value.trim() || "/"});

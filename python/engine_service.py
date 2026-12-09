@@ -9,6 +9,24 @@ ACTIVE_FILE = '/run/bopos-engine/active'
 COMMAND = ['/usr/bin/sudo', '-n', '/usr/bin/systemctl']
 
 
+PID_FILE = '/run/bopos-engine/engine.pid'
+
+
+def instance():
+    """Which run of the engine unit this is, or None when it can't be told.
+
+    systemd recreates the runtime directory for every start, so the engine's
+    pid and the active marker's mtime together differ between two runs even
+    when no heartbeat saw the engine down in between.
+    """
+    try:
+        with open(PID_FILE) as source:
+            pid = source.read().strip()
+        return pid, os.stat(ACTIVE_FILE).st_mtime_ns
+    except OSError:
+        return None
+
+
 def command(action, no_block=False):
     return COMMAND + (['--no-block'] if no_block else []) + [action, 'bopos-engine.service']
 

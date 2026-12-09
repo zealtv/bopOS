@@ -369,7 +369,7 @@ def main():
                     page.click("#tab-button-devices")
                     time.sleep(.6)
                     page.click("[data-monitor-collapse]")
-                    page.click('[data-monitor-tab="globals"]')
+                    page.click('[data-monitor-tab="system"]')
                     time.sleep(.8)
                     report(f"monitor/{theme}", page.evaluate(PROBE))
                     page.close()

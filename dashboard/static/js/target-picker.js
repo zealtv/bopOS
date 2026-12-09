@@ -364,7 +364,9 @@
       const focused = active?.dataset?.targetToggle ?? active?.dataset?.targetRemove ?? null;
       const focusedKind = active?.dataset?.targetToggle != null ? "toggle" : "remove";
       const scrolled = host.querySelector(".target-picker-roster")?.scrollTop || 0;
+      const onSummary = active?.matches("summary") && active.parentElement?.parentElement === host;
       host.innerHTML = markup({...built, id: id || "target", selection, open});
+      if (onSummary) host.querySelector(":scope > details > summary")?.focus({preventScroll: true});
       if (focused != null) {
         const attribute = focusedKind === "toggle" ? "data-target-toggle" : "data-target-remove";
         host.querySelector(`[${attribute}="${CSS.escape(focused)}"]`)?.focus();

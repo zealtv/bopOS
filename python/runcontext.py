@@ -36,6 +36,10 @@ are 32-bit; contract sec 4.2, 12).
   after every successful membership change; this module only covers the
   launch delivery.
 
+- master: the last master the node stored (contract 1.27), a float in 0..1,
+  or None when it has none, so the engine keeps its own 1.0. Read off the
+  same store as groups; bopos.py stores the held value before any engine
+  start it drives, so a launch sees the latest one.
 Patch name and the installed asset-slot paths complete the delivered context.
 The slot list is a deterministic launch-time snapshot of the immediate visible
 directories below the framework assets directory.
@@ -51,6 +55,7 @@ import time
 import asset_slots
 import identity
 import groups as group_protocol
+import master_term
 import version_identity
 from store import Store
 
@@ -112,6 +117,12 @@ def resolve_groups(repo_dir=None):
     return list(group_protocol.wire_groups(memberships))
 
 
+def resolve_master(repo_dir=None):
+    """The stored master, or None: a missing or damaged value delivers none."""
+    repo_dir = repo_dir or REPO_DIR
+    return master_term.stored(Store(os.path.join(repo_dir, "state", "store")))
+
+
 def generate(patch=None, now=None, repo_dir=None, patches_dir=None,
              assets_dir=None):
     """Return the full launch-delivered run context for one engine launch."""
@@ -130,6 +141,7 @@ def generate(patch=None, now=None, repo_dir=None, patches_dir=None,
         "version": resolve_version(repo_dir),
         "patch_fingerprint": resolve_patch_fingerprint(patch_path),
         "groups": resolve_groups(repo_dir),
+        "master": resolve_master(repo_dir),
         "assets": asset_slots.installed_paths(assets_root),
     }
 
@@ -148,6 +160,8 @@ def main():
     print(f"BOPOS_VERSION='{context['version']}'")
     print(f"BOPOS_PATCH_FINGERPRINT='{context['patch_fingerprint']}'")
     print(f"BOPOS_GROUPS='{' '.join(str(g) for g in context['groups'])}'")
+    master = context['master']
+    print(f"BOPOS_MASTER='{'' if master is None else format(master, 'g')}'")
     print(f"BOPOS_ASSETS={shlex.quote(asset_slots.json_list(context['assets']))}")
     print(f"BOPOS_ASSETS_PD={shlex.quote(asset_slots.fudi_list(context['assets']))}")
     return 0

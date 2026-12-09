@@ -18,6 +18,23 @@ from pythonosc.osc_message_builder import OscMessageBuilder
 
 
 class ManifestTests(unittest.TestCase):
+    def test_dense_editor_manifest_no_edit_save_preserves_bytes(self):
+        from manifest_editor_fixture import write_fixture
+        with tempfile.TemporaryDirectory() as root:
+            _data, _patches, _assets, destination = write_fixture(root)
+            before = destination.read_bytes()
+            loaded, error = manifest.load(destination.parent)
+            self.assertIsNone(error)
+            saved, error = manifest.write_atomic(destination.parent, loaded)
+            self.assertIsNone(error)
+            self.assertEqual(saved, loaded)
+            self.assertEqual(destination.read_bytes(), before)
+            # A real edit still replaces the destination and survives reload.
+            manifest.params_of(loaded)[0]['default'] = .75
+            manifest.write_atomic(destination.parent, loaded)
+            self.assertNotEqual(destination.read_bytes(), before)
+            self.assertEqual(manifest.params_of(manifest.load(destination.parent)[0])[0]['default'], .75)
+
     def test_cli_assignments_preserve_literal_shell_values(self):
         marker = self.patch / 'injected'
         for value in ("pd'; touch injected; #",
@@ -70,7 +87,7 @@ class ManifestTests(unittest.TestCase):
             self.assertIsNone(error)
             message = OscMessageBuilder(address='/p/gain')
             message.add_arg(math.floor(value) if kind == 'int' else float(value),
-                            manifest.param_wire_type(loaded['params'][0]))
+                            manifest.param_wire_type(manifest.params_of(loaded)[0]))
             self.assertTrue(message.build().dgram)
 
     def test_io_modules_validate_and_round_trip_without_mutating_candidate(self):
@@ -160,7 +177,7 @@ class ManifestTests(unittest.TestCase):
         second = self.declaration(path=["fx"])
         loaded, error = self.validate([first, second])
         self.assertIsNone(error)
-        self.assertEqual(len(loaded["params"]), 2)
+        self.assertEqual(len(manifest.params_of(loaded)), 2)
 
         self.assert_invalid([first, dict(first)])
 
@@ -203,7 +220,7 @@ class ManifestTests(unittest.TestCase):
             self.declaration(min=0, max=1, default=0.5)
         ])
         self.assertIsNone(error)
-        self.assertEqual(loaded["params"][0]["default"], 0.5)
+        self.assertEqual(manifest.params_of(loaded)[0]["default"], 0.5)
 
     def test_param_kinds_and_legacy_normalization(self):
         declarations = {
@@ -219,9 +236,9 @@ class ManifestTests(unittest.TestCase):
                     declaration
                 ])
                 self.assertIsNone(error)
-                self.assertEqual(loaded["params"][0]["kind"], kind)
+                self.assertEqual(manifest.params_of(loaded)[0]["kind"], kind)
                 self.assertEqual(
-                    manifest.param_wire_type(loaded["params"][0]),
+                    manifest.param_wire_type(manifest.params_of(loaded)[0]),
                     manifest.PARAM_KINDS[kind],
                 )
 
@@ -229,9 +246,9 @@ class ManifestTests(unittest.TestCase):
             self.declaration(facilitator=True, group="legacy-layout")
         ])
         self.assertIsNone(error)
-        self.assertTrue(loaded["params"][0]["dashboard"])
-        self.assertNotIn("facilitator", loaded["params"][0])
-        self.assertNotIn("group", loaded["params"][0])
+        self.assertTrue(manifest.params_of(loaded)[0]["dashboard"])
+        self.assertNotIn("facilitator", manifest.params_of(loaded)[0])
+        self.assertNotIn("group", manifest.params_of(loaded)[0])
 
         self.assert_invalid([
             self.declaration(dashboard=True, facilitator=False)
@@ -281,15 +298,15 @@ class ManifestTests(unittest.TestCase):
         self.assertIsNone(error)
         # The wire stays an integer index, so the range is the option indices
         # and is derived rather than authored.
-        self.assertEqual(loaded["params"][0]["min"], 0)
-        self.assertEqual(loaded["params"][0]["max"], 2)
+        self.assertEqual(manifest.params_of(loaded)[0]["min"], 0)
+        self.assertEqual(manifest.params_of(loaded)[0]["max"], 2)
 
         # An authored range that agrees survives a save/load round trip.
         agreed, error = self.validate([
             self.declaration("mode", "enum", options=["a", "b"], min=0, max=1),
         ])
         self.assertIsNone(error)
-        self.assertEqual(agreed["params"][0]["max"], 1)
+        self.assertEqual(manifest.params_of(agreed)[0]["max"], 1)
 
         self.assert_invalid([self.declaration("mode", "float", options=["a", "b"])])
         self.assert_invalid([self.declaration("mode", "enum", options=["only"])])
@@ -308,8 +325,8 @@ class ManifestTests(unittest.TestCase):
                                            dict(name="snap")])
         loaded, error = manifest.validate(candidate, self.patch)
         self.assertIsNone(error)
-        self.assertEqual(loaded["events"][1]["fields"], [])
-        self.assertFalse(loaded["events"][0]["fields"][0]["optional"])
+        self.assertEqual(manifest.events_of(loaded)[1]["fields"], [])
+        self.assertFalse(manifest.events_of(loaded)[0]["fields"][0]["optional"])
         self.assertNotIn("optional", fields[0])
         bad_fields = [
             fields[::-1], fields + [fields[0]],
@@ -335,6 +352,24 @@ class ManifestTests(unittest.TestCase):
         self.assert_invalid(events=[{"name": "note"}, {"name": "note"}])
         self.assert_invalid(events=[{"name": "bad name"}])
         self.assert_invalid(events="note")
+
+    def test_description_is_one_short_line_on_params_and_events(self):
+        loaded, error = self.validate(
+            [dict(name="gain", kind="float", description="Output level")],
+            events=[dict(name="snap", description="A short click", fields=[
+                dict(name="amount", kind="float", description="How hard")])])
+        self.assertIsNone(error)
+        self.assertEqual(manifest.params_of(loaded)[0]["description"], "Output level")
+        self.assertEqual(manifest.events_of(loaded)[0]["description"], "A short click")
+        self.assertEqual(manifest.events_of(loaded)[0]["fields"][0]["description"], "How hard")
+        self.assertIsNone(self.validate([dict(name="x", kind="float",
+                                              description="a" * manifest.MAX_DESCRIPTION_CHARS)])[1])
+        for bad in ("", "two\nlines", "tab\there", "a\u2028b", "a\u2029b", "a\x85b", "a\x0bb", "a\x7fb", "a" * (manifest.MAX_DESCRIPTION_CHARS + 1), 5, ["x"]):
+            with self.subTest(description=bad):
+                self.assert_invalid([dict(name="x", kind="float", description=bad)])
+                self.assert_invalid(events=[dict(name="x", description=bad)])
+                self.assert_invalid(events=[dict(name="x", fields=[
+                    dict(name="amount", kind="float", description=bad)])])
 
     def test_event_field_coercion_preserves_declared_tags_and_ranges(self):
         for field, value, expected in [
@@ -367,9 +402,9 @@ class ManifestTests(unittest.TestCase):
             json.loads((self.patch / manifest.MANIFEST_NAME).read_text()),
             written,
         )
-        self.assertTrue(written["params"][0]["dashboard"])
-        self.assertNotIn("facilitator", written["params"][0])
-        self.assertNotIn("group", written["params"][0])
+        self.assertTrue(manifest.params_of(written)[0]["dashboard"])
+        self.assertNotIn("facilitator", manifest.params_of(written)[0])
+        self.assertNotIn("group", manifest.params_of(written)[0])
 
     def test_toggle_manifest_survives_atomic_write_and_reload(self):
         candidate = self.candidate([
@@ -379,7 +414,7 @@ class ManifestTests(unittest.TestCase):
         written, error = manifest.write_atomic(self.patch, candidate)
         self.assertIsNone(error)
         self.assertEqual(
-            (written["params"][0]["min"], written["params"][0]["max"]),
+            (manifest.params_of(written)[0]["min"], manifest.params_of(written)[0]["max"]),
             (0, 1),
         )
 

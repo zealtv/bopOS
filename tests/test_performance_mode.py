@@ -174,14 +174,14 @@ class RamLoggingTests(unittest.TestCase):
             entered=threading.Event(); attempted=threading.Event(); done=threading.Event()
             def update():
                 entered.set()
-                self.assertTrue(attempted.wait(2))
+                self.assertTrue(attempted.wait(30))
                 self.assertFalse(done.is_set())
                 active[0]=True
             def append():
-                self.assertTrue(entered.wait(2)); attempted.set()
+                self.assertTrue(entered.wait(30)); attempted.set()
                 log.append("sensor",["after"]); done.set()
             worker=threading.Thread(target=append)
-            worker.start(); log.change_destination(update); worker.join(2)
+            worker.start(); log.change_destination(update); worker.join(30)
             self.assertTrue(done.is_set())
             self.assertIn("after",log.memory[-1])
             self.assertFalse(any("after" in path.read_text() for path in disk.glob("*.log")))

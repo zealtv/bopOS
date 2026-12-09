@@ -12,11 +12,12 @@ LISTENER_DEFAULTS = {
     "--listen-port": 5550,
     "--stream-port": 5551,
     "--input-port": 5552,
+    "--oscquery-port": 5552,
     "--sim-io-listen-port": 8880,
 }
 
 
-def launch_dashboard(command, **kwargs):
+def launch_dashboard(command, *, oscquery_name=None, **kwargs):
     """Popen with private listener ports; preserve the caller's process handling."""
     command = list(command)
     # A managed audition process also binds send-port. It needs a known port
@@ -34,4 +35,10 @@ def launch_dashboard(command, **kwargs):
             if option == "--send-port":
                 raise ValueError("test dashboard needs an explicit private --send-port")
             command.extend((option, "0"))
+    if oscquery_name is None:
+        command.append("--no-oscquery-mdns")
+    else:
+        if not oscquery_name.startswith("bopOS-test-") or not oscquery_name[len("bopOS-test-"):]:
+            raise ValueError("test advertisement needs a unique bopOS-test- instance name")
+        command.extend(("--oscquery-name", oscquery_name))
     return subprocess.Popen(command, **kwargs)

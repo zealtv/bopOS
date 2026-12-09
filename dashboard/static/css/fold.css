@@ -1,0 +1,146 @@
+/* The fold: a section that collapses to its header. See js/fold.js.
+
+   <details class="fold" data-fold="devices.wifi">
+     <summary class="fold-head">
+       <span class="fold-warn" hidden>⚠</span>
+       <span class="fold-title">Wi-Fi networks</span>
+       <span class="fold-summary">2 networks</span>
+     </summary>
+     <div class="fold-body">…</div>
+   </details>
+
+   Plain, it is a section inside a card and draws a hairline above itself.
+   With .fold-card it is the card. */
+
+.fold {
+  margin: 0;
+  border-top: 1px solid var(--hairline);
+}
+.fold:first-child {
+  border-top: 0;
+}
+
+.fold-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: var(--space-2) 0;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  border-radius: var(--radius-control);
+}
+.fold-head::-webkit-details-marker {
+  display: none;
+}
+.fold-head::marker {
+  content: "";
+}
+.fold-head:hover .fold-title {
+  color: var(--accent-soft);
+}
+
+/* The ▸ / ▾ mark is the one style.css draws before every <summary>; a fold
+   only sizes it. */
+.fold > .fold-head::before {
+  width: 14px;
+  font-size: 14px;
+  text-align: center;
+}
+
+.fold-title {
+  flex: none;
+  max-width: 100%;
+  font-size: var(--title-card-size);
+  font-weight: 650;
+  color: var(--text);
+}
+
+/* The warning mark leads the title, so an ellipsis never hides it. */
+.fold-warn {
+  flex: none;
+  color: var(--amber-text);
+  font-weight: 700;
+}
+.fold-warn[hidden] {
+  display: none;
+}
+
+.fold-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fold[data-fold-problem] > .fold-head > .fold-summary {
+  color: var(--status-warn-text);
+}
+
+/* Controls that belong in the header but must not toggle it. */
+.fold-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  cursor: default;
+}
+
+/* The body starts where the header's first item starts: the marker's width
+   and the head's gap. Plain and card folds share this inset. */
+.fold-body {
+  padding: 0 0 var(--space-3) calc(14px + var(--space-2));
+}
+.fold-body > :first-child {
+  margin-top: 0;
+}
+.fold-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* A fold nested in a fold reads one step quieter. */
+.fold .fold .fold-title {
+  font-size: 13px;
+}
+
+/* The fold as a card on the ground. */
+.fold-card {
+  margin: 0 0 var(--space-3);
+  padding: 0 var(--pad-panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+}
+.fold-card:first-child {
+  border-top: 1px solid var(--line);
+}
+.fold-card > .fold-head {
+  min-height: 40px;
+}
+
+/* Headers with a long summary can give it its own line on a phone. */
+@media (max-width: 560px) {
+  .fold-head-wrap { flex-wrap: wrap; }
+  .fold-head-wrap > .fold-summary { flex-basis: 100%; margin-left: 22px; }
+}
+
+/* A fold inside a subgrid: its header stays in one cell and only the body
+   takes the following line. Hosts choose tracks through custom properties. */
+/* Without these features, the host keeps a native fold below the row. */
+@supports (grid-template-columns:subgrid) and selector(details::details-content){
+  .fold-grid{display:contents}
+  .fold-grid::details-content{display:contents}
+  .fold-grid>.fold-head{grid-column:var(--fold-head-column,1);grid-row:1;align-self:center}
+  /* The in-row header is a chip: a 30px target adding only 16px to its row, so a row carrying one is no taller than its neighbours. */
+  .fold-grid>.fold-head{min-height:30px;padding:0;margin:-7px 0}
+  .fold-grid>.fold-body{grid-column:var(--fold-body-column,1/-1);grid-row:2}
+  .fold-grid:not([open])>.fold-body{display:none}
+}
+
+/* A specific fault can lead a summary without recolouring its ordinary fact. */
+.fold[data-fold-fault] > .fold-head > .fold-summary { color: var(--dim); }
+.fold-fault { color: var(--status-warn-text); }

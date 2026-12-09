@@ -35,6 +35,7 @@
   --mod-fill:rgba(77,238,227,.26);
   --mod-hatch:rgba(77,238,227,.45);
   --mod-soft:rgba(77,238,227,.12);
+  --mod-text:var(--mod);  /* modulation as text ink: --mod itself on dark */
   --value-fill:rgba(255,255,255,.10);
   --hatch:rgba(255,255,255,.16);
   /* Dark panel base = the shipping dark values; listed so the two themes
@@ -53,12 +54,13 @@
     --mod-fill:rgba(7,152,188,.20);
     --mod-hatch:rgba(7,152,188,.42);
     --mod-soft:rgba(7,152,188,.09);
+    --mod-text:#0C647F;  /* --mod is 3.4:1 on white; text needs 4.5:1 */
     --value-fill:rgba(33,37,41,.10);
     --hatch:rgba(33,37,41,.18);
     --cp-bg:#f8f0fc;--cp-panel:#f8f9fa;--cp-subpanel:#e9ecef;
     --cp-input:#ffffff;--cp-control:#ffffff;--cp-hover:#f1f3f5;
     --cp-line:#ced4da;--cp-control-line:#495057;--cp-group-line:#ced4da;
-    --cp-text:#212529;--cp-dim:#868e96;--cp-accent:#7A4FC8;
+    --cp-text:#212529;--cp-dim:#5c646b;--cp-accent:#7A4FC8;
     --cp-panel-strong:#f1f3f5;--cp-panel-soft:#f1f3f5;--cp-row:#f8f9fa;
     --cp-selected:#e9ecef;--cp-strong-line:#495057;
   }
@@ -69,12 +71,13 @@
   --mod-fill:rgba(7,152,188,.20);
   --mod-hatch:rgba(7,152,188,.42);
   --mod-soft:rgba(7,152,188,.09);
+  --mod-text:#0C647F;  /* --mod is 3.4:1 on white; text needs 4.5:1 */
   --value-fill:rgba(33,37,41,.10);
   --hatch:rgba(33,37,41,.18);
   --cp-bg:#f8f0fc;--cp-panel:#f8f9fa;--cp-subpanel:#e9ecef;
   --cp-input:#ffffff;--cp-control:#ffffff;--cp-hover:#f1f3f5;
   --cp-line:#ced4da;--cp-control-line:#495057;--cp-group-line:#ced4da;
-  --cp-text:#212529;--cp-dim:#868e96;--cp-accent:#7A4FC8;
+  --cp-text:#212529;--cp-dim:#5c646b;--cp-accent:#7A4FC8;
   --cp-panel-strong:#f1f3f5;--cp-panel-soft:#f1f3f5;--cp-row:#f8f9fa;
   --cp-selected:#e9ecef;--cp-strong-line:#495057;
 }
@@ -222,7 +225,7 @@
 .live-param.automated .live-param-mod.live-param-mod {
   border-color:var(--mod);
   background:var(--mod-soft);
-  color:var(--mod);
+  color:var(--mod-text);
 }
 
 /* ---- 7. Value readout ink (design-panel Q1) -----------------------------
@@ -235,7 +238,7 @@
 }
 .live-card .live-param.automated output,
 .device-control .live-param.automated output {
-  color:var(--mod);
+  color:var(--mod-text);
 }
 .live-card .live-param.mixed output,
 .device-control .live-param.mixed output {
@@ -445,6 +448,13 @@
   margin-left:0;
   font-size:12px;
 }
+/* The automation glyph beside a name is text in modulation ink. The base rule
+   paints it `--auto`, which inside the panel IS `--mod` (3.4:1 on the light
+   card); the panel gives its text the AA ink. */
+.live-card .live-param-glyph,
+.device-control .live-param-glyph {
+  color:var(--mod-text);
+}
 
 /* --- the native range, stripped to a transparent overlay --- */
 .live-card .live-param-range-wrap input[type=range],
@@ -527,7 +537,7 @@
 .live-card .live-param.mixed.mixed-mod > output.live-param-value,
 .device-control .live-param.mixed.mixed-mod > output.live-param-value {
   background:repeating-linear-gradient(45deg,var(--input) 0 4px,var(--mod-hatch) 4px 5.5px);
-  color:var(--mod);
+  color:var(--mod-text);
 }
 /* The mixed slider is not dimmed or striped by the shipping treatment. */
 .live-card .live-param.mixed input[type=range],
@@ -574,13 +584,6 @@
   width:100vw;
   background:var(--mod-fill);
 }
-/* A free-running LFO is off the fleet clock: the marker says so as a broken
-   line, which is what a 1.5px rule can still carry. */
-.live-card .live-param-marker.free::after,
-.device-control .live-param-marker.free::after {
-  background:repeating-linear-gradient(180deg,var(--mod) 0 3px,transparent 3px 6px);
-  border:0;
-}
 
 /* Reduced motion: the shipping rule hides the animated marker, which would
    take the fill with it. The static fill steps back in — a stepped, per
@@ -619,7 +622,7 @@
 .live-param-gen .live-param-gen-tabs button[aria-pressed=true] {
   background:var(--mod-soft);
   border-color:var(--mod);
-  color:var(--mod);
+  color:var(--mod-text);
   box-shadow:none;
 }
 
@@ -649,13 +652,21 @@
   align-items:center;
   gap:6px;
   min-height:20px;
+  margin-top:6px;        /* a little air above each namespace */
   color:var(--text);
-  font-size:12px;
-  font-weight:700;
+  font-size:13px;
+  font-weight:600;       /* the name weight; nothing else in the tree is bold */
   letter-spacing:normal;
   text-transform:none;
   cursor:pointer;
   list-style:none;
+}
+/* A sub-namespace's heading reads its whole path, the parent part dimmed, so
+   depth shows without an indent. */
+.live-card .live-param-branch-parent,
+.device-control .live-param-branch-parent {
+  color:var(--dim);
+  font-weight:400;
 }
 /* Safari draws its own triangle unless the webkit marker is suppressed. */
 .live-card details.live-param-branch > summary::-webkit-details-marker,
@@ -676,7 +687,7 @@
 .device-control .live-param-branch-kids {
   display:grid;
   gap:var(--gap);
-  margin-left:12px;       /* the drawer indent, reused (design-language §4) */
+  margin-left:0;          /* no indent: the heading's path says the depth, and every row keeps the card's one left edge (Bob, 2026-11-29) */
 }
 
 /* ---- 15. Non-float kinds (control-panel-design §2) ----------------------
@@ -759,7 +770,7 @@
 .device-control .live-param.automated .live-toggle {
   border-color:var(--mod);
   box-shadow:0 0 0 1px var(--mod);   /* double-outlined: driven, not idle */
-  color:var(--mod);
+  color:var(--mod-text);
 }
 .live-card .live-param.automated .live-toggle[aria-pressed=true],
 .device-control .live-param.automated .live-toggle[aria-pressed=true] {
@@ -774,7 +785,7 @@
 .live-card .live-param.mixed.mixed-mod .live-toggle,
 .device-control .live-param.mixed.mixed-mod .live-toggle {
   background:repeating-linear-gradient(45deg,var(--input) 0 4px,var(--mod-hatch) 4px 5.5px);
-  color:var(--mod);
+  color:var(--mod-text);
 }
 
 /* --- the select: the enum row's, and every select in a drawer ---
@@ -800,7 +811,7 @@
 .live-card .live-param.automated .live-enum,
 .device-control .live-param.automated .live-enum {
   border-color:var(--mod);
-  color:var(--mod);
+  color:var(--mod-text);
   background:var(--mod-soft);
 }
 .live-card .live-param.mixed .live-enum,
@@ -811,20 +822,28 @@
 .live-card .live-param.mixed.mixed-mod .live-enum,
 .device-control .live-param.mixed.mixed-mod .live-enum {
   background:repeating-linear-gradient(45deg,var(--input) 0 4px,var(--mod-hatch) 4px 5.5px);
-  color:var(--mod);
+  color:var(--mod-text);
 }
 
 /* --- the event row --- */
 .live-card .live-param-event,
 .device-control .live-param-event {
-  /* fire · elements · name, packed left in that order. Flex, not a grid:
-     the name hugs whichever box is last (Bob, 2026-07-27),
-     so the row must not hold empty element columns open. */
-  display:flex;
+  /* Fields use the available space; name and fire share the right edge. */
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,max-content) 58px;
   gap:4px;
   align-items:center;
   min-height:var(--row-h);
   font-size:12px;
+}
+/* The shared section measures the panel, independent of its host surface. */
+.live-control-section-events,.live-control-section-tree { container-type:inline-size; }
+.live-event-fields { display:flex; flex-wrap:wrap; align-items:flex-end; gap:4px; min-width:0; }
+@container (max-width:480px) {
+  .live-param-event > .live-event-fields:not(:empty) { grid-column:1/-1; }
+  .live-param-event > .live-param-name { grid-column:2; }
+  .live-param-event > .live-event-send { grid-column:3; }
+  .live-param-event > .live-event-fields:empty { display:none; }
 }
 .live-card .live-event-box,
 .device-control .live-event-box {
@@ -882,13 +901,12 @@
 .device-control .live-param-event > .live-param-name {
   line-height:var(--row-h);
 }
-/* The name takes the remaining width after the event's elements. */
+/* Keep the event name beside its fire button, including zero-field rows. */
 .live-card .live-param-event > .live-param-name,
 .device-control .live-param-event > .live-param-name {
-  flex:1 1 auto;
   min-width:0;
-  margin-left:2px;            /* it hugs the last box, one hair off it */
-  color:var(--dim);
+  text-align:right;
+  color:var(--text);     /* a name reads in the text colour, parameter or event */
   white-space:nowrap;
   overflow:hidden;
   text-overflow:ellipsis;
@@ -990,11 +1008,23 @@
   padding-top:10px;
   border-top:1px solid var(--group-line);
 }
+/* Why a Seat's fire buttons are off (unbound or offline). Quiet, under the
+   Events heading; the parameters below stay editable. */
+.live-card .live-events-reason {
+  margin:4px 0 0;
+  color:var(--dim);
+  font-size:11px;
+  line-height:1.35;
+}
 .live-card .live-control-section > h3,
 .device-control .live-control-section > h3 {
   margin:0;
   color:var(--dim);
   font-size:10px;
+  /* The page's shared in-card label sets a 1.3 line box; the Remote page
+     never loads it. Holding the browser default keeps this heading, and so
+     the card's height, the same in every host. */
+  line-height:normal;
   letter-spacing:.08em;
   text-transform:uppercase;
 }
@@ -1055,6 +1085,16 @@
      pulse survive the heartbeat re-render in phase (§10's mechanism) and keeps
      every pulsing row on the panel in step with the others. */
   animation-delay:calc(-1 * var(--pulse-elapsed,0ms));
+}
+/* A pulsing numeric row shows no position at all. A free LFO, sample-and-hold
+   and drift have no value the card can state, and the slider would otherwise
+   still paint its fill and position line at the last stored scalar (a stale
+   value). A mixed row keeps its hatch: that says something different. */
+.live-card .live-param.auto-pulse:not(.mixed) .live-param-fill,
+.device-control .live-param.auto-pulse:not(.mixed) .live-param-fill,
+.live-card .live-param.auto-pulse:not(.mixed) .live-param-range-wrap::after,
+.device-control .live-param.auto-pulse:not(.mixed) .live-param-range-wrap::after {
+  display:none;
 }
 @keyframes live-param-pulse {
   0%, 100% { box-shadow:0 0 0 0 var(--mod-soft) }
@@ -1581,7 +1621,7 @@
   position:absolute;
   right:0;
   top:calc(var(--row-h) + 2px);
-  z-index:3;
+  z-index:4; /* above the range inputs' transparent pointer overlays (3) */
   min-width:120px;
   display:grid;
   gap:var(--gap);

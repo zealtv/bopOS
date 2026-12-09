@@ -14,6 +14,7 @@ with sync_playwright() as pw:
     browser = pw.chromium.launch(headless=True)
     for ending in ("pointercancel", "lostpointercapture"):
         for kind, selector in (
+            ("pan", "#spatial .room"),
             ("seat", "#spatial circle[data-point]"),
             ("point", "#spatial g[data-point-id]"),
             ("listener", "#spatial g[data-listener]"),
@@ -52,10 +53,16 @@ with sync_playwright() as pw:
                     for (const svg of document.querySelectorAll('svg'))
                       svg.setPointerCapture = () => {};
                 }''')
+                page.add_script_tag(path=str(REPO / "dashboard/static/js/spatial-camera.js"))
                 page.add_script_tag(path=str(REPO / "dashboard/static/js/spatial.js"))
                 result = page.evaluate('''({ending,selector,moved,kind}) => {
                     Spatial.render(installation,0,select,socket);
                     Spatial.renderEditor(editor,socket);
+                    if (kind === 'pan') {
+                      Object.assign(Spatial.camera,
+                        SpatialCamera.zoomAt(Spatial.camera,300,250,3,600,500,10,8),
+                        {fitted:false}); Spatial.layout();
+                    }
                     const target = document.querySelector(selector);
                     const svg = target.closest('svg');
                     const pointer = (type,x=100,y=100) => new PointerEvent(type,
@@ -71,8 +78,10 @@ with sync_playwright() as pw:
                     Spatial.render(installation,0,select,socket);
                     Spatial.renderEditor(editor,socket);
                     const before = sent.length;
+                    const cameraAtCancel = JSON.stringify(Spatial.camera);
                     svg.dispatchEvent(pointer(ending));
                     const ended = !Spatial.dragging;
+                    const panHeld = kind !== 'pan' || JSON.stringify(Spatial.camera) === cameraAtCancel;
                     const redrawn = kind === 'editor'
                       ? svg.querySelectorAll('[data-editor-point-id]').length === 2
                       : svg.querySelectorAll('[data-seat-id]').length === 2;
@@ -84,11 +93,14 @@ with sync_playwright() as pw:
                     const next = document.querySelector(selector);
                     next.dispatchEvent(pointer('pointerdown'));
                     const restarted = Spatial.dragging;
-                    svg.dispatchEvent(pointer('pointermove',300,250));
+                    svg.dispatchEvent(pointer('pointermove',
+                      kind === 'pan' ? 30 : 300,kind === 'pan' ? 20 : 250));
                     const beforeUp = sent.length;
                     svg.dispatchEvent(pointer('pointerup'));
-                    return {started,ended,redrawn,noCompletion,noScrub,restarted,
-                      completed:!Spatial.dragging && sent.length > beforeUp};
+                    return {started,ended,redrawn,noCompletion,noScrub,restarted,panHeld,
+                      completed:!Spatial.dragging && (kind === 'pan'
+                        ? JSON.stringify(Spatial.camera) !== cameraAtCancel && sent.length === beforeUp
+                        : sent.length > beforeUp)};
                 }''', dict(ending=ending, selector=selector, moved=moved, kind=kind))
                 label = f"{kind} {ending} ({'moved' if moved else 'unmoved'})"
                 passed = all(result.values()) and not errors
@@ -100,5 +112,5 @@ with sync_playwright() as pw:
                 page.close()
     browser.close()
 
-print(f"Spatial cancellation: {24 - len(FAILURES)} passed, {len(FAILURES)} failed")
+print(f"Spatial cancellation: {28 - len(FAILURES)} passed, {len(FAILURES)} failed")
 raise SystemExit(bool(FAILURES))

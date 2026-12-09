@@ -65,12 +65,10 @@ when done), or edit the JSON directly:
 {
   "engine": "pd",
   "entrypoint": "main.pd",
-  "params": [
+  "controls": [
     { "name": "density", "kind": "float", "min": 0, "max": 1,
-      "default": 0.5, "dashboard": true }
-  ],
-  "events": [
-    { "name": "snap", "fields": [], "description": "Fire the snap gesture" }
+      "default": 0.5, "dashboard": true },
+    { "name": "snap", "kind": "event", "fields": [], "description": "Fire the snap gesture" }
   ],
   "caps": [],
   "slots": []
@@ -83,7 +81,7 @@ Line by line:
 
 - **`engine` / `entrypoint`** — what starts your patch. `"pd"` +
   `"main.pd"` for Pure Data; `"sc"` patches declare their own entry point.
-- **`params`** — every control the dashboard may offer. Each declared
+- **`controls`** — parameters and events in one ordered list. Each declared
   parameter becomes a rendered control on the desktop **Control** tab and
   Device control panel; the dashboard never invents sliders. Add
   `"dashboard": true` to also promote a parameter onto the simplified
@@ -91,11 +89,16 @@ Line by line:
   array nests parameters (`{"path": ["texture"], "name": "density"}`
   arrives as `/p/texture/density`). Declare each control explicitly as
   `float`, `int`, `toggle`, `enum`, or `text` with its `kind` field.
-- **`events`** — named actions your patch responds to. Declared events appear
+- **`kind: "event"`** — named actions your patch responds to. Declared events appear
   as synchronized trigger buttons in the dashboard and fire tightly across
   the whole fleet.
 - **`slots`** — names of the [asset slots](#step-6--big-media-assets) your
   patch reads.
+
+The list stores display order; it does not change OSC addresses. Within each
+namespace, controls appear before child namespaces. Legacy `params` and
+`events` arrays still load as events followed by parameters. A changed save
+writes `controls`; saving without changes preserves the file exactly.
 
 A missing or invalid manifest fails launch **loudly** — there is no silent
 fallback, so a typo shows up on your laptop, not at the venue.
@@ -201,16 +204,14 @@ place, and safe side-by-side revisions.
 ## Step 7 — perform
 
 The **Control** tab is the full show surface: every declared
-parameter, and declared events. The three controls that belong to the
-whole installation — **master**, **MUTE ALL**, and the event lead time — live
-together in the **Globals** panel of the Monitor dock, reachable from any tab.
-**Open standalone dashboard**
+parameter, and declared events. Installation-wide **master** and **MUTE ALL**
+stay visible in the header on every tab. Event lead time is in the **Event lead**
+section of the **Settings** tab. **Remote**
 provides the simplified tablet view with only parameters marked
-`"dashboard": true`. A target filter at the top scopes either surface to All,
-Groups, or one Seat. Any visible
-numeric row can switch from `value` to `gen` to author a generator inline.
+`"dashboard": true`. Cards target All, a group or one Seat. Any visible
+numeric row's generator button opens its inline generator controls.
 
-![Dashboard tab with per-Seat live controls](images/tab-dashboard-seats.png)
+![Control tab with per-Seat live controls](images/tab-dashboard-seats.png)
 
 Nodes persist everything they've been given — assignment, patch, values —
 so once configured, the installation runs with the dashboard (and the whole
@@ -240,4 +241,4 @@ is excluded from distribution and fingerprints.
 | try changes while the fleet plays | **Patches → New Version** |
 | ship to the fleet | **Patches →** select **→ Set Live** |
 | ship big media | `assets/<slot>/` + **Assets → Send** |
-| fire a synchronized event | manifest `events` + the Dashboard event trigger |
+| fire a synchronized event | manifest `events` + the Control event trigger |

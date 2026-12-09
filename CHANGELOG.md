@@ -3,7 +3,137 @@
 One entry per release, newest first. Each entry names the compatibility facts
 for that release: the OSC contract version, the provision level and the
 project storage schema. Releases with the same major number interoperate in
-one fleet. See [docs/releasing.md](docs/releasing.md) for the cycle.
+one fleet subject to the compatibility exceptions recorded below. See
+[docs/releasing.md](docs/releasing.md) for the cycle.
+
+## v1.1.0 (2026-12-09): contract 1.28 · provision level 2 · schema 1
+
+- **OSCQuery.** The dashboard describes the outside input over HTTP on TCP
+  5552, beside the UDP input of the same number: a read-only tree of the
+  addresses it accepts (`all`, each group by name, each Seat by number, with
+  the active patch's parameters and events, and the current value where one is
+  known), so an OSCQuery client can import them. `--oscquery-port` moves it;
+  if the port can't be bound the dashboard says so in a notice and carries on.
+  Open TCP 5552 on the dashboard machine's firewall. OSC contract 1.28. A
+  parameter or event in `bopos.patch.json` may carry an optional one-line
+  `description`, which the tree shows. `pt` and `point` can no longer be group
+  names; a group that has one is renamed on load, with the usual notice. The OSC
+  tab lists `/point` (devices still receive `/pt`) and shows the OSCQuery
+  address. Published controls use `/<target>/<identity>`, with parameters and
+  events together in manifest tree order. Manifests refuse identities shared
+  across the two planes or starting with `os`, `io`, `sync`, `e` or `p`.
+  Each method and overload names its arguments (`ARGUMENT_NAMES`, an extension
+  qtable reads; an event's names are its field names).
+  The dashboard advertises the tree over mDNS as `bopOS` (`_oscjson._tcp`),
+  renaming on a name clash; a failure is a notice and the HTTP address still
+  works. `--no-oscquery-mdns` disables advertising for isolated tests.
+  Nodes on this release refuse a manifest with a cross-plane identity or a
+  reserved first segment (`os`, `io`, `sync`, `e`, `p`); v1.0.0 nodes accept
+  the same manifest. Device wire forms do not change.
+- **Patch manifests.** Parameters and events share one ordered `controls`
+  list; events carry `kind: "event"`. Legacy `params` and `events` arrays
+  still load. Changed saves use the new form; unchanged saves preserve the
+  original bytes. OSC addresses and parameter-schema identities are unchanged.
+  **The `controls` form needs v1.1.0 nodes.** A v1.0.0 node silently reads it
+  as no declared parameters: `/p/*` passes through raw, without fades, loops,
+  LFOs or stored static values for engine-ready replay. Update every device
+  before saving patches in the editor or pushing a `controls` manifest.
+  Legacy two-array manifests still work on both releases.
+
+- **Outside control.** The Monitor shows traffic arriving on the input port
+  (5552) as a source of its own, beside the devices' traffic. The Seats tab
+  draws the points moving, whoever moves them (its own test points, a Show
+  step or an outside app), names which of them is driving, and can take the
+  points back. The Show tab's point builder names the `/pt` fields as the
+  contract does (id, x, y, radius, falloff).
+- **Addresses.** The manifest editor, the Control cards and the OSC tab show a
+  patch's parameters and events as one address tree, in manifest order. The
+  manifest editor edits descriptions beside each declaration, and the OSC tab
+  lists every address the input accepts with its arguments, `/point`
+  included.
+- **Seats map.** The Seats tab's map works for large rooms of any shape. Seats
+  are drawn at screen size and the map zooms (wheel, pinch, `+`, `−`, `Fit`,
+  keys) and pans within the room. Unplaced Seats wait in a strip of chips
+  above the map. The tab fills the window, and a divider between the map and
+  the Seat list drags to resize (double-click restores it). Hovering or
+  selecting a Seat in the list or on the map shows it in the other, and Open
+  Seat from the Devices tab shows it on the map. A hovered Seat names the
+  device on it, a remembered device included, or says it is unassigned.
+  Clicking empty floor places the selected unplaced Seat; it no longer
+  creates a Seat.
+- **Patch pushes.** A device that doesn't answer a patch fetch shows as
+  unanswered, and Update patch retries it. A patch switch waits for fresh
+  evidence from the device before it reports success or failure.
+- **Simulation.** Leaving Simulation stops every engine it started.
+- **Dashboard.** Master and MUTE ALL stay visible on every tab, including
+  narrow screens. Theme selection and event lead time move to Settings, and
+  the Monitor has no Globals tab. The tab bar and Monitor dock leave controls reachable.
+- **Devices.** A quieter roster ranks exceptions and explains status marks.
+  Device details and Wi-Fi settings fold away while keeping key facts visible.
+- **Patches.** Grouped manifest tables share column headings, fold event
+  fields, and show plain values outside Patch Edit. Show, Seats, Assets and
+  Settings share clearer action ranks and spacing; redundant asset target
+  reasons are removed.
+- **IO.** A device's modules show in the Devices tab as soon as its engine
+  creates them, without a Scan or Refresh report: the node announces each
+  change to its IO registry.
+- **Wi-Fi.** After a Wi-Fi push, a v1.1.0 device sends a report of what it
+  actually ended up with, and the Devices tab shows that, not what was sent,
+  so a push that didn't take effect shows as "Wi-Fi differs" once the report
+  arrives. A v1.0.0 device sends no such report, and a push that moves a
+  device off its network may lose it; Refresh report shows the true state.
+- **Wi-Fi country.** bopOS no longer manages the Wi-Fi country: that belongs
+  to the router. A push no longer sets the regulatory domain, and a domain such
+  as `98`, `99` or `00` can no longer break a device's Wi-Fi report (a push
+  that ran `iw reg set` against a router advertising another country once left
+  every device reading "no Wi-Fi"). The panel has no country picker, the
+  summary and the "in sync" check ignore the country, and nothing reads a
+  stored one. Older saved lists that carry a country still load. Saved lists
+  still write an inert `"country"`, so a v1.0.0 dashboard keeps reading the
+  list: the file's own two-letter country if it had one, otherwise `"GB"` as a
+  placeholder. Nothing in this release reads, sends or shows it, and it goes at
+  the next major release.
+- **Master.** A device remembers the last master it heard, across engine
+  restarts and reboots, and its engine starts at that level: after a patch
+  push, an audio settings change, a crash or a reboot, and with no dashboard
+  at all, so a device set up over the network and then booted without one
+  plays at the level it was last set to. The dashboard sends master to every
+  device that joins, bound to a Seat or not. A device that has never heard a
+  master starts at full level, as before, until it joins. A device that keeps
+  no state (`UPDATE_MODEL=ephemeral`) forgets master when bopOS restarts on
+  it. A v1.0.0 device gets the master when it joins if its engine is already
+  running, and loses it at its next engine restart until it is updated.
+- **Device setup level.** A device reports the level of its root-installed
+  setup and the level its bopOS needs. When the setup is behind (after a
+  hand `git pull`, say), the Devices tab flags the device "needs bopos
+  update" and says which levels it has and needs. A v1.0.0 device doesn't
+  report its levels and isn't flagged.
+- **Compatibility.** OSC contract 1.27 adds the unsolicited `/os/io`
+  announcement, a report after each applied Wi-Fi push, and an optional,
+  ignored `country` in the `wifi-config` request, which drops `country` from
+  the `wifi` object. A device now holds master for its engine, with no change
+  to the wire, and `/os/report` gains an optional `provision` object. OSC
+  contract 1.28 adds the OSCQuery description of the outside input (above)
+  and changes no device message. Contract 1.28 · provision level 2 · schema 1.
+  **Update the dashboard before or with the devices.** A v1.0.0 dashboard shows
+  an updated device as "no Wi-Fi" and can't push Wi-Fi to it, because the
+  device's status carries no country. A v1.1.0 dashboard works with devices on
+  either release when patches keep the legacy two-array manifest form;
+  `controls` manifests require v1.1.0 nodes as described above.
+- **Updating a device.** A device on v1.0.0 needs a human to run
+  `bopos update` on it once (as `pi`, which runs `bash/update.sh` and
+  reinstalls the Wi-Fi helper with sudo, removes bopOS's own
+  `/etc/modprobe.d/bopos-wifi-country.conf` and records level 2). The
+  dashboard's remote framework update refuses ("Update bopOS needs device
+  setup. Run bopos update on this device") until then, so no device runs the
+  new Python against the old helper. Until a device is updated, the dashboard
+  keeps sending it the country it last reported, so a mixed fleet works, but
+  a device whose Wi-Fi already reads "no Wi-Fi" stays that way until it is
+  updated. Once it is, the dashboard sees the new revision in its heartbeat
+  and asks for a fresh report by itself. A v1.0.0 device is echoed the
+  country it last reported; if its reading has moved since, its old helper
+  may still set the domain, so Refresh report on it before pushing, or update
+  it first. The Imager's `cmdline.txt` country is not touched.
 
 ## v1.0.0 (2026-11-12): contract 1.26 · provision level 1 · schema 1
 

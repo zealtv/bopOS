@@ -11,6 +11,9 @@ import fixture_git
 
 sys.dont_write_bytecode = True
 REPO = Path(__file__).resolve().parents[1]
+# A hang guard, not a speed check: `bopos update` takes about a second on an idle
+# machine and 10 s with load average above 50, so 15 s failed it on a busy host.
+COMMAND_TIMEOUT = 120
 
 
 class BoposCommandTests(unittest.TestCase):
@@ -63,7 +66,7 @@ class BoposCommandTests(unittest.TestCase):
         self.git(self.source, 'commit', '-m', message)
 
     def run_command(self, *args):
-        return subprocess.run(['bash', str(self.command), *args], text=True, capture_output=True, env=self.env, cwd=self.root, timeout=15)
+        return subprocess.run(['bash', str(self.command), *args], text=True, capture_output=True, env=self.env, cwd=self.root, timeout=COMMAND_TIMEOUT)
 
     def test_plain_case_lists_and_routes_commands(self):
         self.assertIn('bopos update', self.run_command().stdout)

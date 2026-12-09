@@ -119,7 +119,7 @@ function assetIsActive(device, slot) {
 
 function assetRemoveButton(device, item, pending) {
   const label = esc(`Remove ${item.name} from ${Identity.primary(device, installation)}`);
-  return `<button class="danger" data-asset-action="remove" aria-label="${label}" ` +
+  return `<button class="btn-danger" data-asset-action="remove" aria-label="${label}" ` +
     `${pending ? 'disabled title="Transfer already in progress"' : ""}>Remove</button>`;
 }
 function confirmAssetAction(device, slot, action) {
@@ -199,17 +199,6 @@ function renderAssets() {
   const targets = assetTargets(),
     device = selectedAssetDevice(targets);
   resolveAssetFeedback(device);
-  const ineligible = targets.filter((target) => !target.eligible);
-  $("#asset-target-reasons").innerHTML = ineligible.length
-    ? ineligible
-        .map(
-          (target) =>
-            `<span><strong>${esc(Identity.primary(target.device, installation))}</strong> · ${esc(target.reasons.join(" · "))}</span>`,
-        )
-        .join("")
-    : targets.length
-      ? '<span class="dim">Every discovered device is eligible.</span>'
-      : '<span class="dim">No devices discovered.</span>';
   $("#asset-catalog-summary").textContent =
     `${
       distribution.assets.length

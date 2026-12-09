@@ -143,11 +143,17 @@ class NodeProtocolParityTests(unittest.TestCase):
                 self.assertEqual(len(replies), 1)
                 self.assertEqual(replies[0]['tags'], ',s')
                 report = replies[0]['params'][0]
-                self.assertEqual(set(report) - {'release'},
+                self.assertEqual(set(report) - node_protocol.OPTIONAL_REPORT_FIELDS,
                                  node_protocol.REPORT_FIELDS | {'contract_version'})
                 # Contract 1.26: node and simfleet report release; audition omits it.
                 self.assertEqual(report.get('release'),
                                  None if name == 'audition' else '1.0.0')
+                # Contract 1.27: the node reads its provision levels; simfleet
+                # reports them only when asked to, and audition never does.
+                if name == 'node':
+                    self.assertEqual(set(report['provision']), {'installed', 'required'})
+                else:
+                    self.assertNotIn('provision', report)
                 self.assertEqual(report['uid'], 'probe-node')
                 self.assertFalse(report['performance'])
                 self.assertEqual(report['wifi'], {'managed': False})
@@ -166,6 +172,58 @@ class NodeProtocolParityTests(unittest.TestCase):
         self.assertEqual(sent['git_rev'], None)
         with self.assertRaises(ValueError):
             node_protocol.report(release='1.0.0', uid='incomplete')
+
+    def test_provision_is_an_optional_additive_report_fact(self):
+        import node_protocol
+        facts = {name: None for name in node_protocol.REPORT_FIELDS}
+        self.assertNotIn('provision', json.loads(node_protocol.report(**facts)[1][0]))
+        sent = json.loads(node_protocol.report(
+            provision={'installed': 1, 'required': 2}, **facts)[1][0])
+        self.assertEqual(sent['provision'], {'installed': 1, 'required': 2})
+        for bad in ({'installed': 1}, {'installed': '1', 'required': 2},
+                    {'installed': True, 'required': 2}, {'installed': -1, 'required': 2},
+                    {'installed': 1, 'required': 2, 'extra': 0}, [1, 2], 2):
+            with self.subTest(bad=bad):
+                self.assertNotIn('provision', json.loads(
+                    node_protocol.report(provision=bad, **facts)[1][0]))
+
+    def test_node_reads_installed_marker_against_its_own_requirement(self):
+        node = self.node
+        provision_level = node.provision_level  # the node's own module object
+        with tempfile.TemporaryDirectory() as root:
+            marker = Path(root, 'marker')
+            checkout = Path(root, 'checkout')
+            (checkout / 'systemd').mkdir(parents=True)
+            (checkout / provision_level.REQUIREMENT).write_text('2\n')
+            with patch.object(provision_level, 'MARKER', str(marker)), \
+                    patch.object(node, 'BOPOS_DIR', str(checkout)):
+                # never provisioned: no marker reads as level 0
+                self.assertEqual(node.provision_report(), {'installed': 0, 'required': 2})
+                marker.write_text('1\n')  # a hand pull onto a level-1 box
+                self.assertEqual(node.provision_report(), {'installed': 1, 'required': 2})
+                marker.write_text('2\n')  # after bopos update
+                self.assertEqual(node.provision_report(), {'installed': 2, 'required': 2})
+                marker.write_text('two\n')  # unreadable: report nothing, guess nothing
+                self.assertIsNone(node.provision_report())
+                marker.write_text('2\n')
+                (checkout / provision_level.REQUIREMENT).write_text('level two\n')
+                self.assertIsNone(node.provision_report())
+                # a checkout from before provision levels requires none, as
+                # `bopos update`'s own preflight reads it
+                (checkout / provision_level.REQUIREMENT).unlink()
+                self.assertEqual(node.provision_report(), {'installed': 2, 'required': 0})
+
+    def test_simfleet_provision_option_hands_values_out_in_turn(self):
+        import simfleet
+        with patch('sys.argv', ['simfleet', '--provision', '1/2, 2/2,-']):
+            args = simfleet.parse_args()
+        self.assertEqual(args.provision, [
+            {'installed': 1, 'required': 2}, {'installed': 2, 'required': 2}, None])
+        with patch('sys.argv', ['simfleet']):
+            self.assertIsNone(simfleet.parse_args().provision)
+        with patch('sys.argv', ['simfleet', '--provision', 'two']), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            simfleet.parse_args()
 
     def test_simfleet_release_option_hands_values_out_in_turn(self):
         import simfleet

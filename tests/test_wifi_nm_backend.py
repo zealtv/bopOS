@@ -21,6 +21,7 @@ loader = importlib.machinery.SourceFileLoader('wifi_nm_helper', str(REPO / 'syst
 spec = importlib.util.spec_from_loader(loader.name, loader)
 helper = importlib.util.module_from_spec(spec)
 loader.exec_module(helper)
+IW = '/usr/sbin/iw'
 MISSING_USER_DATA = "Error: 'connection show': invalid field 'user.data'; no fields\n"
 
 
@@ -28,8 +29,8 @@ def row(ssid, secret='fixture-passphrase', enabled=True, hidden=False):
     return dict(ssid=ssid, psk=secret, enabled=enabled, hidden=hidden)
 
 
-def config(*rows, country='GB'):
-    return dict(country=country, networks=list(rows))
+def config(*rows, **extra):
+    return dict(networks=list(rows), **extra)
 
 
 def escaped(value):
@@ -41,11 +42,21 @@ class FakeNM:
     def __init__(self, profile_dir):
         self.profile_dir = Path(profile_dir)
         self.calls = []
+        self.live_events = []
         self.inputs = []
         self.profiles = {}
-        self.country = 'GB'
+        self.regdom = 'GB'  # what `iw reg get` shows; bopOS never sets it
         self.devices = 'wl-test0:wifi:connected\n'
         self.fail = None
+        self.never_activate = set()  # `connection up` fails for these UUIDs
+        self.lose_on_delete = False  # a delete drops whatever is active
+        self.now = 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
 
     def add(self, ssid, owned=False, secret='fixture-existing', active=False, priority=0):
         ident = str(uuid.uuid4())
@@ -66,16 +77,19 @@ class FakeNM:
             if isinstance(self.fail, BaseException):
                 raise self.fail
             return SimpleNamespace(returncode=self.fail, stdout='', stderr='private failure')
-        if argv[0] == helper.IW:
-            if argv[1:] == ['reg', 'get']:
-                output = 'global\ncountry ' + self.country + ': DFS-ETSI\n'
-            else:
-                assert argv[1:3] == ['reg', 'set']
-                self.country = argv[3]
-                output = ''
-            return SimpleNamespace(returncode=0, stdout=output)
-        assert argv[:3] == [helper.NMCLI, '--wait', '5'], argv
+        if argv[0] == IW:
+            # Reading the domain is harmless to the fake; the helper must not.
+            assert argv[1:] == ['reg', 'get'], 'bopOS must never set the domain: ' + ' '.join(argv)
+            return SimpleNamespace(returncode=0, stdout='global\ncountry ' + self.regdom + ': DFS-UNSET\n')
+        assert argv[:2] == [helper.NMCLI, '--wait'], argv
         args = argv[3:]
+        # Only explicit activation waits longer than nmcli's usual five seconds.
+        assert argv[2] == '5' or args[:2] == ['connection', 'up'], argv
+        assert kwargs.get('timeout', int(argv[2]) + 5) == int(argv[2]) + 5, kwargs
+        if args[:2] in (['connection', 'load'], ['connection', 'down'],
+                        ['connection', 'delete'], ['connection', 'up']):
+            self.live_events.append((list(args), sorted(
+                ident for ident, p in self.profiles.items() if p['active'])))
         if args == ['-t', '-f', 'DEVICE,TYPE,STATE', 'device', 'status']:
             output = self.devices
         elif args == ['-t', '-f', 'UUID,TYPE,ACTIVE', 'connection', 'show']:
@@ -121,7 +135,22 @@ class FakeNM:
                 enabled=parser['connection'].getboolean('autoconnect'),
                 priority=int(parser['connection']['autoconnect-priority']))
             output = ''
+        elif args == ['-t', '-f', 'UUID,STATE', 'connection', 'show', '--active']:
+            output = ''.join(ident + ':activated\n'
+                             for ident, p in self.profiles.items() if p['active'])
+        elif args[:2] == ['connection', 'up']:
+            if args[3] in self.never_activate:
+                # One radio: the attempt takes the old link down and fails.
+                for p in self.profiles.values():
+                    p['active'] = False
+                return SimpleNamespace(returncode=4, stdout='', stderr='activation failed')
+            for ident, p in self.profiles.items():
+                p['active'] = ident == args[3]
+            output = ''
         elif args[:2] == ['connection', 'delete']:
+            if self.lose_on_delete:
+                for p in self.profiles.values():
+                    p['active'] = False
             self.profiles.pop(args[3])
             (self.profile_dir / ('bopos-' + args[3] + '.nmconnection')).unlink(missing_ok=True)
             output = ''
@@ -139,8 +168,7 @@ class BackendTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         self.nm = FakeNM(self.directory)
-        self.backend = helper.NetworkManager(self.nm, self.directory,
-                                            self.directory / 'country.conf')
+        self.backend = helper.NetworkManager(self.nm, self.directory, self.nm.clock, self.nm.sleep)
 
     def apply(self, value):
         code, state = helper.backend_apply(helper.wifi_config.validate(value), self.backend)
@@ -163,7 +191,7 @@ class BackendTests(unittest.TestCase):
              mock.patch.object(sys, 'argv', ['bopos-set-wifi', '--status']), \
              contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             self.assertEqual(helper.main(), 0)
-        self.assertEqual(json.loads(output.getvalue()), dict(managed=True, country='GB',
+        self.assertEqual(json.loads(output.getvalue()), dict(managed=True,
                          active='fixture-imager', networks=[], unmanaged=['fixture-imager']))
         self.assertEqual(errors.getvalue(), '')
         self.assertEqual(list(self.directory.iterdir()), [])
@@ -189,22 +217,22 @@ class BackendTests(unittest.TestCase):
             self.assertIn('[user]\nbopos.wifi=1', path.read_text())
         self.assertEqual(self.backend.status(), state)
         self.assertEqual(len(state['networks']), 3)
-        self.assertTrue(all(p['owned'] for p in self.backend.snapshot()[1]))
+        self.assertTrue(all(p['owned'] for p in self.backend.snapshot()))
 
     def test_ownership_requires_canonical_filename_matching_uuid_and_direct_user_key(self):
         ident = self.nm.add('fixture-marker')
         content = '[connection]\nuuid=' + ident + '\n\n[user]\nbopos.wifi=1\n'
         wrong_path = self.directory / (ident + '.nmconnection')
         wrong_path.write_text(content)
-        self.assertFalse(self.backend.snapshot()[1][0]['owned'])
+        self.assertFalse(self.backend.snapshot()[0]['owned'])
         path = self.directory / ('bopos-' + ident + '.nmconnection')
         wrong_path.rename(path)
-        self.assertTrue(self.backend.snapshot()[1][0]['owned'])
+        self.assertTrue(self.backend.snapshot()[0]['owned'])
         for bad in (content.replace(ident, str(uuid.uuid4())),
                     content.replace('bopos.wifi=1', 'data=bopos.wifi=1'),
                     content.replace('[user]', '[unrelated]')):
             path.write_text(bad)
-            self.assertFalse(self.backend.snapshot()[1][0]['owned'])
+            self.assertFalse(self.backend.snapshot()[0]['owned'])
 
     def test_malformed_owned_keyfile_diagnostic_never_quotes_secret_lines(self):
         ident = self.nm.add('fixture-malformed', owned=True)
@@ -281,10 +309,150 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(state['unmanaged'], ['fixture-unmanaged'])
         self.assertEqual(state['active'], 'fixture-unmanaged')
         self.assertEqual(self.backend.status(), state)
-        owned = next(p for p in self.backend.snapshot()[1] if p['owned'])
+        owned = next(p for p in self.backend.snapshot() if p['owned'])
         self.assertTrue(owned['secret'])
         self.assertIn('[user]\nbopos.wifi=1',
                       (self.directory / ('bopos-' + owned['uuid'] + '.nmconnection')).read_text())
+
+    def live_adoption(self):
+        """Adopt the profile carrying the live link; return (old, new, load argv)."""
+        adopted = self.nm.add('fixture-live-adopt', active=True)
+        code, receipt = helper.backend_apply(
+            config(row('fixture-live-adopt', None)), self.backend)
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt['active'], 'fixture-live-adopt')
+        self.assertEqual(self.nm.live_events, [])
+        prepared, removed = self.backend.pending
+        replacement = prepared[0][0]
+        self.assertNotEqual(replacement, adopted)
+        self.assertEqual([p['uuid'] for p in removed], [adopted])
+        load = ['connection', 'load', str(
+            self.directory / ('bopos-' + replacement + '.nmconnection'))]
+        return adopted, replacement, load
+
+    def run_main_activation(self):
+        """Run the helper's main() over an already prepared backend; its exit code."""
+        payload = json.dumps(config(row('fixture-live-adopt', None))) + '\n'
+        output, errors = io.StringIO(), io.StringIO()
+        with mock.patch.object(helper, 'NetworkManager', return_value=self.backend), \
+             mock.patch.object(sys, 'argv', ['bopos-set-wifi']), \
+             mock.patch.object(sys, 'stdin', io.StringIO(payload)), \
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            code = helper.main()
+        self.assertTrue(json.loads(output.getvalue().splitlines()[0])['managed'])
+        self.assertNotIn('fixture-existing', output.getvalue() + errors.getvalue())
+        return code, errors.getvalue()
+
+    def test_active_adoption_loads_brings_up_verifies_deletes_then_rechecks(self):
+        # Order of the handover, not a connectivity guarantee: the fake has no
+        # radio, DHCP or netplan. No explicit down of the live profile.
+        adopted, replacement, load = self.live_adoption()
+        self.backend.activate()
+        self.assertEqual(self.nm.live_events, [
+            (load, [adopted]),
+            (['connection', 'up', 'uuid', replacement], [adopted]),
+            (['connection', 'delete', 'uuid', adopted], [replacement]),
+        ])
+        start = self.nm.calls.index([helper.NMCLI, '--wait', '5', *load])
+        active = ['-t', '-f', 'UUID,STATE', 'connection', 'show', '--active']
+        self.assertEqual([call[1:] for call in self.nm.calls[start:]], [
+            ['--wait', '5', *load],
+            ['--wait', '5', '-t', '-f', 'UUID,TYPE,ACTIVE', 'connection', 'show'],
+            ['--wait', str(helper.ACTIVATE_SECONDS), 'connection', 'up', 'uuid', replacement],
+            ['--wait', '5', *active],
+            ['--wait', '5', 'connection', 'delete', 'uuid', adopted],
+            ['--wait', '5', *active],
+        ])
+        self.assertNotIn(adopted, self.nm.profiles)
+        self.assertTrue(self.nm.profiles[replacement]['active'])
+
+    def test_active_adoption_success_exits_zero(self):
+        adopted, replacement, _ = self.live_adoption()
+        self.backend.pending = None  # main() prepares again from the same state
+        code, errors = self.run_main_activation()
+        self.assertEqual((code, errors), (0, ''))
+        self.assertNotIn(adopted, self.nm.profiles)
+        self.assertEqual([p['ssid'] for p in self.nm.profiles.values() if p['active']],
+                         ['fixture-live-adopt'])
+
+    def test_failed_handover_keeps_old_profile_restores_it_and_exits_4(self):
+        adopted = self.nm.add('fixture-live-adopt', active=True)
+        original = self.nm.__call__
+        def refuse_new(argv, **kwargs):
+            # Whatever UUID main() assigns, only the old profile can activate.
+            if argv[3:5] == ['connection', 'up'] and argv[-1] != adopted:
+                self.nm.never_activate.add(argv[-1])
+            return original(argv, **kwargs)
+        self.backend.runner = refuse_new
+        code, errors = self.run_main_activation()
+        self.assertEqual(code, helper.HANDOVER_FAILED)
+        self.assertEqual(errors, 'bopos-set-wifi: handover failed; old profile restored\n')
+        ups = [call[-1] for call in self.nm.calls if call[3:5] == ['connection', 'up']]
+        self.assertEqual(len(ups), 2)
+        self.assertNotEqual(ups[0], adopted)
+        self.assertEqual(ups[1], adopted)
+        self.assertFalse(any('delete' in call or 'down' in call for call in self.nm.calls))
+        self.assertIn(adopted, self.nm.profiles)
+        self.assertTrue(self.nm.profiles[adopted]['active'])
+        # Bounded: the failed attempt waits its full activation budget, no more.
+        self.assertLessEqual(self.nm.now, helper.ACTIVATE_SECONDS + helper.RESTORE_SECONDS)
+
+    def test_activation_timeout_stops_at_the_deadline_without_delete(self):
+        adopted, replacement, _ = self.live_adoption()
+        original = self.nm.__call__
+        def stall(argv, **kwargs):
+            if argv[3:5] == ['connection', 'up'] and argv[-1] == replacement:
+                self.nm.calls.append(list(argv))
+                # nmcli outlives its subprocess timeout; NM never reports activated.
+                raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+            return original(argv, **kwargs)
+        self.backend.runner = stall
+        errors = io.StringIO()
+        with self.assertRaises(helper.HandoverFailed), contextlib.redirect_stderr(errors):
+            self.backend.activate()
+        self.assertEqual(errors.getvalue(), 'bopos-set-wifi: handover failed; old profile restored\n')
+        polls = [call for call in self.nm.calls if '--active' in call]
+        # Polled once a second until the activation deadline, then restored.
+        self.assertGreaterEqual(len(polls), helper.ACTIVATE_SECONDS)
+        self.assertEqual(self.nm.now, helper.ACTIVATE_SECONDS)
+        self.assertEqual(self.nm.calls[-2][3:], ['connection', 'up', 'uuid', adopted])
+        self.assertFalse(any('delete' in call for call in self.nm.calls))
+        self.assertTrue(self.nm.profiles[adopted]['active'])
+        self.assertIsNone(self.backend.pending)
+
+    def test_replacement_inactive_after_delete_exits_5(self):
+        self.nm.add('fixture-live-adopt', active=True)
+        self.nm.lose_on_delete = True
+        code, errors = self.run_main_activation()
+        self.assertEqual(code, helper.REPLACEMENT_LOST)
+        self.assertEqual(errors, 'bopos-set-wifi: replacement inactive after delete\n')
+        calls = [call[3:] for call in self.nm.calls]
+        delete = next(i for i, call in enumerate(calls) if call[:2] == ['connection', 'delete'])
+        # Settled, rechecked once; no further live change.
+        self.assertEqual(calls[delete + 1:], [['-t', '-f', 'UUID,STATE', 'connection', 'show', '--active']])
+        self.assertEqual(len([c for c in calls if c[:2] == ['connection', 'up']]), 1)
+
+    def test_handover_bounds_fit_inside_the_nodes_wait_for_the_helper(self):
+        # Pessimistic worst cases, every nmcli call at its subprocess timeout
+        # (up: wait + 5; others 10), for a list of N networks: N loads and the
+        # active query, then an up and one state query per bring_up, then
+        # either a restore, or a delete, settle and recheck. The node kills a
+        # helper past its wait. Loads are local and take milliseconds, so the
+        # module docstring states the N each case holds for; this pins it.
+        short = 10
+        def bring_up(seconds):
+            return seconds + 5 + short
+        def fail(n):
+            return (n + 1) * short + bring_up(helper.ACTIVATE_SECONDS) + bring_up(helper.RESTORE_SECONDS)
+        def lost(n):
+            return ((n + 1) * short + bring_up(helper.ACTIVATE_SECONDS) + short
+                    + helper.SETTLE_SECONDS + short)
+        wait = helper.wifi_config.ACTIVATION_WAIT_SECONDS
+        self.assertEqual((fail(0), lost(0)), (105, 88))  # the docstring's figures
+        self.assertEqual(max(n for n in range(10) if fail(n) < wait), 1)
+        self.assertEqual(max(n for n in range(10) if lost(n) < wait), 3)
+        self.assertGreaterEqual(helper.ACTIVATE_SECONDS, 21 * 2 - 2)  # ~2x the slowest Pi rejoin seen
+        self.assertGreater(helper.RESTORE_SECONDS, 21)
 
     def test_create_hidden_disabled_root_only_and_no_secret_in_argv(self):
         secret = ' leading : \\ $(); trailing '
@@ -363,16 +531,29 @@ class BackendTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '^nmcli failed$'):
             self.backend.activate()
 
-    def test_country_change_is_deferred_and_persistent(self):
-        code, state = helper.backend_apply(config(row('fixture-new'), country='AU'), self.backend)
-        self.assertEqual(code, 0)
-        self.assertEqual(state['country'], 'AU')
-        self.assertFalse((self.directory / 'country.conf').exists())
-        self.assertEqual(self.nm.country, 'GB')
-        self.backend.activate()
-        self.assertEqual(self.nm.country, 'AU')
-        self.assertEqual((self.directory / 'country.conf').read_text(),
-                         'options cfg80211 ieee80211_regdom=AU\n')
+    def test_status_ignores_whatever_domain_the_kernel_shows(self):
+        # A push that ran `iw reg set AU` against a router advertising US once left
+        # the global domain on 98, which made status raise and read "no Wi-Fi".
+        self.nm.add('fixture-imager', active=True)
+        for domain in ('GB', '98', '99', '00', 'US'):
+            with self.subTest(domain=domain):
+                self.nm.regdom = domain
+                self.assertEqual(self.backend.status(), dict(
+                    managed=True, active='fixture-imager', networks=[],
+                    unmanaged=['fixture-imager']))
+                self.assertFalse(any(call[0] == IW for call in self.nm.calls))
+
+    def test_apply_never_reads_sets_or_persists_the_country(self):
+        validated = helper.wifi_config.validate(config(row('fixture-new'), country='AU'))
+        self.assertEqual(validated, config(row('fixture-new')))
+        self.nm.regdom = '98'
+        state = self.apply(validated)
+        self.assertNotIn('country', state)
+        self.assertFalse(any(call[0] == IW for call in self.nm.calls))
+        # Only the profile keyfile is written: no modprobe-style country file.
+        self.assertTrue(all(path.name.startswith('bopos-') and path.suffix == '.nmconnection'
+                            for path in self.directory.iterdir()))
+        self.assertFalse(hasattr(helper, 'COUNTRY_FILE'))
 
     def test_helper_output_precedes_activation_and_stdin_release(self):
         output = io.StringIO()

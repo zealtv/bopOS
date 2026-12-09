@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -238,6 +239,76 @@ class MonitorTransportTests(unittest.IsolatedAsyncioTestCase):
             await self.drain()
             await self.broker.close()
         self.assertTrue(gone.closed)
+
+    async def test_input_rows_carry_origin_and_outcome_within_bounds(self):
+        client, _ = await self.client()
+        self.subscribe(client, directions=['in'])
+        outcome = {'kind': 'clamped', 'address': '/all/e/x' * 100, 'reason': 'r' * 999,
+                   'clamps': ['c' * 500] * 9, 'note': 'n' * 999}
+        self.broker.tap('in', '/all/x', [99], '192.0.2.4', origin='input', outcome=outcome)
+        self.broker.tap('in', '/os/receipt', ['0', 'ok'], '127.0.0.1')
+        rows = [e['data'] for e in self.batch(client)['data']['entries']]
+        sent, device = rows
+        self.assertEqual((sent['origin'], sent['source'], sent['recipient_count']), ('input', '192.0.2.4', 0))
+        self.assertEqual(sent['outcome']['kind'], 'clamped')
+        self.assertLessEqual(len(sent['outcome']['address']), 256)
+        self.assertLessEqual(len(sent['outcome']['reason']), 256)
+        self.assertLessEqual(len(sent['outcome']['note']), 128)
+        self.assertEqual(len(sent['outcome']['clamps']), 4)
+        self.assertNotIn('origin', device)
+        self.assertNotIn('outcome', device)
+
+    async def test_source_filter_stops_collecting_the_other_source(self):
+        client, _ = await self.client()
+        self.subscribe(client, directions=['in'], sources=['input'])
+        self.broker.tap('in', '/os/receipt', ['0', 'ok'], '127.0.0.1')
+        self.assertFalse(client.raw)
+        self.assertEqual(client.stats['in']['filtered'], 1)
+        self.broker.tap('in', '/all/e/hit', [], '192.0.2.4', origin='input', outcome={'kind': 'accepted'})
+        self.assertEqual(len(client.raw), 1)
+        self.subscribe(client, directions=['in'], sources=['devices'])
+        self.broker.tap('in', '/all/e/hit', [], '192.0.2.4', origin='input', outcome={'kind': 'accepted'})
+        self.assertFalse(client.raw)
+        self.broker.tap('in', '/os/receipt', ['0', 'ok'], '127.0.0.1')
+        self.assertEqual(len(client.raw), 1)
+        # Outgoing is never narrowed by the Incoming source filter.
+        self.subscribe(client, directions=['out'], sources=['input'])
+        self.broker.tap('out', '/all/e/hit', [], '127.0.0.1')
+        self.assertEqual(len(client.raw), 1)
+        for bad in (['bogus'], ['input', 'devices', 'input']):
+            self.assertFalse(self.subscribe(client, sources=bad))
+
+    async def test_point_alias_counts_as_the_points_class(self):
+        client, _ = await self.client()
+        self.subscribe(client, directions=['in'])
+        for address in ('/point', '/point/clear'):
+            self.broker.tap('in', address, [1], '192.0.2.4', origin='input', outcome={'kind': 'accepted'})
+        self.assertFalse(client.raw)
+        self.assertGreater(client.rates['in']['points'], 0)
+        self.subscribe(client, directions=['in'], classes=['points'])
+        self.broker.tap('in', '/point', [1], '192.0.2.4', origin='input', outcome={'kind': 'accepted'})
+        self.assertEqual(len(client.raw), 1)
+
+    async def test_chip_rates_are_not_diluted_by_a_filter_change(self):
+        client, _ = await self.client()
+        client.last_summary -= 60
+        self.subscribe(client, directions=['in'])
+        now = time.monotonic()
+        for _ in range(10):
+            self.broker.tap('in', '/pt', [1], '127.0.0.1', origin='input', outcome={'kind': 'accepted'})
+        client.flush(now + 1.0)
+        rate = json.loads(client.telemetry)['data']['status']['rates']['in']['points']
+        self.assertAlmostEqual(rate, 10, delta=.5)
+
+    async def test_chip_rates_count_only_what_the_source_filter_keeps(self):
+        client, _ = await self.client()
+        self.subscribe(client, directions=['in'], sources=['devices'])
+        for _ in range(5):
+            self.broker.tap('in', '/pt', [1], '127.0.0.1', origin='input', outcome={'kind': 'accepted'})
+        self.assertFalse(client.rates['in'])
+        for _ in range(3):
+            self.broker.tap('in', '/pt', [1], '127.0.0.1')       # a device's line: kept, class unticked
+        self.assertEqual(client.rates['in']['points'], 3)
 
     async def test_map_opt_in_coalescing_and_clock_summary(self):
         client, _ = await self.client()

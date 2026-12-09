@@ -21,3 +21,4 @@ __pycache__/
 !/patches/demo-sc/**
 /dashboard/assets/
 /dashboard/state/
+# moot: this machine's links and read state

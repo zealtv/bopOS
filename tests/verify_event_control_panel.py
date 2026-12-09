@@ -137,6 +137,16 @@ def make_fixture(root):
             "events": [{
                 "name": "strike", "fields": [{"name": "element0", "kind": "float", "default": 64.0}, {"name": "element1", "kind": "float", "default": 127.0}],
                 "dashboard": True,
+            }, {
+                # Five fields of every kind: the widest row a card must hold.
+                "name": "chord", "fields": [
+                    {"name": "note", "kind": "float", "default": 64},
+                    {"name": "velocity", "kind": "int", "default": 127},
+                    {"name": "voice", "kind": "enum",
+                     "options": ["bell", "drone"], "default": 0},
+                    {"name": "ring", "kind": "toggle", "default": 1},
+                    {"name": "tag", "kind": "text", "default": "a"}],
+                "dashboard": True,
             }],
             "caps": [],
             "slots": [],
@@ -221,6 +231,92 @@ def set_event_values(row, values):
         }""", values)
 
 
+# Anything of the card's that sits outside the card's own box and is not clipped
+# by an ancestor between it and the card (bug-4-wide-event-row: a five-field
+# event once pushed rows, sliders and the event's name past the card edge).
+CARD_SPILL = """
+(card) => {
+  const box = card.getBoundingClientRect(), spill = [];
+  const clipped = (el) => {
+    for (let a = el.parentElement; a && a !== card; a = a.parentElement) {
+      if (getComputedStyle(a).overflowX !== "visible"
+          && a.getBoundingClientRect().right <= box.right + .5) return true;
+    }
+    return false;
+  };
+  for (const el of card.querySelectorAll("*")) {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === "hidden" || style.position === "absolute"
+        && style.opacity === "0") continue;
+    if ((r.right > box.right + .5 || r.left < box.left - .5) && !clipped(el)) {
+      spill.push(el.tagName.toLowerCase() + "." + el.className + " by "
+        + Math.round(Math.max(r.right - box.right, box.left - r.left)));
+    }
+  }
+  const row = card.querySelector('.live-param-event[data-param-path="chord"]');
+  return {
+    spill: spill.slice(0, 5),
+    fields: row ? row.querySelectorAll(".live-event-field").length : -1,
+    fire: row ? row.querySelectorAll(".live-event-send").length : -1,
+    name: row ? row.querySelector(":scope > .live-param-name").textContent
+      .trim() : null,
+  };
+}
+"""
+
+
+def check_wide_event_rows(browser, base_url):
+    """A five-field event keeps every card's contents inside the card.
+
+    Control and Remote, 1440 / 1024 / 390 px, light and dark. Each card that
+    shows the event must hold its fields, name and fire button inside its own
+    edges, and the page must not scroll sideways.
+    """
+    for theme in ("light", "dark"):
+        for width in (1440, 1024, 390):
+            context = browser.new_context(viewport={"width": width,
+                                                    "height": 900})
+            context.add_init_script(
+                "localStorage.setItem('bopos-theme', '%s');" % theme)
+            page = context.new_page()
+            page.set_default_timeout(12000)
+            try:
+                for surface_name, url, cards in (
+                        ("Control", base_url + "#control",
+                         "#control-column-host .live-card"),
+                        ("Remote", base_url + "/facilitator", ".live-card")):
+                    label = "%s %s %dpx" % (surface_name, theme, width)
+                    page.goto(url)
+                    row = page.locator(
+                        cards + ' .live-param-event[data-param-path="chord"]')
+                    row.first.wait_for(state="attached")
+                    page.wait_for_timeout(700)
+                    applied = page.evaluate(
+                        "document.documentElement.dataset.theme")
+                    sideways = page.evaluate(
+                        "document.documentElement.scrollWidth - innerWidth")
+                    seen = page.eval_on_selector_all(
+                        cards, "(nodes, js) => nodes.map(node => "
+                        "(0, eval)(js)(node))", CARD_SPILL)
+                    shown = [one for one in seen if one["fields"] >= 0]
+                    check("%s: the theme applied is %s" % (label, theme),
+                          applied == theme, repr(applied))
+                    check("%s: a card shows the five-field event" % label,
+                          bool(shown) and all(
+                              one["fields"] == 5 and one["fire"] == 1
+                              and one["name"] == "chord" for one in shown),
+                          repr(shown[:2]))
+                    check("%s: no card's contents pass its edge" % label,
+                          all(not one["spill"] for one in seen),
+                          repr([one["spill"] for one in seen if one["spill"]]))
+                    check("%s: the page does not scroll sideways" % label,
+                          sideways <= 0, "by %spx" % sideways)
+            finally:
+                context.close()
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="bopos-event-control-") as temp:
         state_path = make_fixture(temp)
@@ -287,7 +383,7 @@ def main():
                 # --- declared event row anatomy ---
                 section = frame.locator(
                     '.live-card[data-live-scope="all"] '
-                    ".live-control-section-events")
+                    ".live-control-section-tree")
                 section.wait_for(state="attached")
                 row = section.locator(
                     '.live-param-event[data-param-path="strike"]')
@@ -310,13 +406,10 @@ def main():
                           ".live-event-sync").length,
                       };
                     }""")
-                # `inner_text` applies CSS `text-transform`, so the heading
-                # comes back in whatever case the stylesheet renders it,
-                # so compare case-insensitively.
-                check("the Control surface shows an Events section",
-                      section.locator(":scope > h3").inner_text().strip().lower()
-                      == "events")
-                check("the Events section contains the strike row",
+                check("events share the Control tree without a separate heading",
+                      section.locator(":scope > h3").count() == 0
+                      and section.locator('.live-param').count() >= 1)
+                check("the shared tree contains the strike row",
                       shape["name"] == "strike", repr(shape))
                 check("strike has two editable event element boxes",
                       shape["boxes"] == 2 and shape["editable"], repr(shape))
@@ -460,6 +553,8 @@ def main():
                         && !button.hasAttribute("aria-busy");
                     }""")
                 check("the button returns to rest after the flash", True)
+
+                check_wide_event_rows(browser, base_url)
 
                 check("no page errors", not errors, repr(errors))
                 browser.close()

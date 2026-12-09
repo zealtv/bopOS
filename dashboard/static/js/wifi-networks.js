@@ -1,9 +1,8 @@
 /* Authoring drafts stay local. Host state supplies only secret-presence flags. */
 (function () {
-  let draft = {country: "GB", networks: []}, dirty = false, awaiting = false;
+  let draft = {networks: []}, dirty = false, awaiting = false;
   const panel = document.getElementById("wifi-panel");
   const rows = document.getElementById("wifi-networks");
-  const country = document.getElementById("wifi-country");
   const warning = document.getElementById("wifi-warning");
   const send = document.getElementById("wifi-send");
   const dialog = document.getElementById("wifi-confirm");
@@ -22,8 +21,13 @@
         messages.push(`⚠ ${count} devices are on ${name} now; they'll move to the next enabled network they can see`);
     }
     warning.textContent = messages.join("\n");
+    const devices = Object.values(installation.devices || {}).filter(device => !device.virtual && device.online && device.report?.wifi);
+    const matched = devices.filter(device => device.wifi_sync === "in sync").length;
+    Fold.set("devices.wifi", {
+      summary: `${draft.networks.length} network${draft.networks.length === 1 ? "" : "s"} · ${matched}/${devices.length} devices in sync`,
+      problem: Boolean(warning.textContent),
+    });
     send.disabled = performance || !draft.networks.some(row => row.enabled) || awaiting;
-    country.disabled=performance;
     document.getElementById("wifi-add").disabled=performance;
     rows.querySelectorAll("input, button").forEach(control=>{
       const move=control.dataset.move;
@@ -35,7 +39,6 @@
     if(performance&&dialog.open)dialog.close("cancel");
   }
   function paint() {
-    country.value = draft.country;
     rows.replaceChildren();
     draft.networks.forEach((row, index) => {
       const element = document.createElement("div");
@@ -62,17 +65,17 @@
     });
     status();
   }
-  country.onchange = () => { draft.country = country.value; dirty = true; };
   function add(ssid = "") {
     if (ssid && draft.networks.some(row => row.ssid === ssid)) return;
     draft.networks.push({ssid, hidden: false, enabled: true, psk: null});
     dirty = true; paint();
+    panel.open = true;
     rows.lastElementChild.querySelector('[data-field="ssid"]').focus();
   }
   document.getElementById("wifi-add").onclick = () => add();
   send.onclick = () => {
     awaiting = true; status();
-    ws.send("set_wifi_networks", {config: {country: draft.country,
+    ws.send("set_wifi_networks", {config: {
       networks: draft.networks.map(row => ({...row, psk: row.psk || null}))}});
   };
   ws.on("wifi_confirm", data => {
@@ -87,23 +90,22 @@
   dialog.oncancel = () => { dialog.returnValue = "cancel"; };
   ws.on("error", () => { awaiting = false; status(); });
   ws.on("state", data => {
-    country.innerHTML = (data.wifi_countries || ["GB"]).map(code => `<option>${esc(code)}</option>`).join("");
     if (!dirty) {
-      draft = {country: data.wifi?.country || "GB", networks: (data.wifi?.networks || []).map(row => ({...row, psk: null}))};
+      draft = {networks: (data.wifi?.networks || []).map(row => ({...row, psk: null}))};
       dirty = false; awaiting = false; paint();
-    } else { country.value = draft.country; status(); }
+    } else status();
   });
   ws.on("wifi_saved", () => {
-    draft = {country: installation.wifi.country, networks: installation.wifi.networks.map(row => ({...row, psk: null}))};
+    draft = {networks: installation.wifi.networks.map(row => ({...row, psk: null}))};
     dirty = false; awaiting = false; paint();
   });
   panel.addEventListener("keydown", event => { if (event.key === "Enter" && event.target.matches("input")) { event.preventDefault(); if (!send.disabled) send.click(); } });
-  document.getElementById("device-roster").addEventListener("click", event => {
+  document.getElementById("detail").addEventListener("click", event => {
     const button = event.target.closest("[data-wifi-adopt]");
     if (button) add(button.dataset.wifiAdopt);
   });
   window.WifiNetworks = {status, unmanaged(device) {
-    return (device.report?.wifi?.unmanaged || []).map(name => `<div class="wifi-unmanaged"><span>${esc(name)}</span><button data-wifi-adopt="${esc(name)}">add to list</button></div>`).join("");
+    return (device.report?.wifi?.unmanaged || []).map(name => `<div class="wifi-unmanaged"><span>${esc(name)}</span><button data-wifi-adopt="${esc(name)}" ${performanceActive() ? "disabled" : ""}>Add to list</button></div>`).join("");
   }};
   paint();
   render(); // Draw unmanaged SSIDs even when the connect snapshot was replayed.

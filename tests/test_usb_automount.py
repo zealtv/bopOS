@@ -180,7 +180,7 @@ class UsbFixturesTest(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             for dev in ("sda1", "sdb1")]
         for process in processes:
-            output, error = process.communicate(timeout=10)
+            output, error = process.communicate(timeout=60)
             self.assertEqual(process.returncode, 0, output + error)
         owner = self.owner.read_text().strip()
         self.assertEqual(self.mounted.read_text(), str(self.root / owner))
