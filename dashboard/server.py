@@ -76,13 +76,14 @@ def supervisor_cause(lines):
         if stripped:
             return stripped[:SUPERVISOR_CAUSE_CHARS]
     return ""
-from state import (InstallationState, SCHEMA as STORAGE_SCHEMA, resolve_data_paths,
+from state import (InstallationState, SCHEMA as STORAGE_SCHEMA, resolve_data_paths,  # noqa: F401 (tests import it from here)
                    observed_active_patch, patch_badge,
                    fresh_patch_list, reconcile_patch_switch_success)
 from python import identity
 from python import wifi_config
 from python import io_catalog
 from wifi_secrets import WifiSecrets
+import workspace as workspace_paths
 from python import asset_slots
 from python import manifest as patch_manifest
 from python import version_identity
@@ -266,8 +267,11 @@ class Dashboard(WSHandlers):
         self.host_release = host_identity["release"]
         self.host_state = host_identity["state"]
         self.host_ahead = host_identity["ahead"]
-        self.assets_dir = os.path.realpath(getattr(args, "assets_dir", os.path.join(REPO_DIR, "assets")))
-        self.patches_dir = os.path.realpath(getattr(args, "patches_dir", os.path.join(REPO_DIR, "patches")))
+        self.assets_dir = os.path.realpath(getattr(args, "assets_dir", None) or os.path.join(REPO_DIR, "assets"))
+        self.patches_dir = os.path.realpath(getattr(args, "patches_dir", None) or os.path.join(REPO_DIR, "patches"))
+        self.workspace_paths = getattr(args, "workspace_paths", None) or workspace_paths.resolve(
+            data_dir=self.state.data_dir, projects_dir=self.state.projects_dir,
+            patches_dir=self.patches_dir, assets_dir=self.assets_dir)
         # The editor's audition engine as a seat-shaped live automation target; see
         # editor_target(). `id` 0 is its OSC selector, `automation_key` keeps
         # its generator entries out of a real Seat 0's.
@@ -283,6 +287,11 @@ class Dashboard(WSHandlers):
         self.show_engine.show = self.show
         os.makedirs(self.assets_dir, exist_ok=True)
         os.makedirs(self.patches_dir, exist_ok=True)
+        # The workspace gets its missing subfolders and the pd link that lets
+        # patches' ../../pd declares find the framework.
+        self.pd_link = workspace_paths.prepare(self.workspace_paths)
+        if self.pd_link and self.pd_link["message"]:
+            log.warning(self.pd_link["message"])
 
     async def catalog(self):
         return await asyncio.to_thread(distribution_catalog,
@@ -1137,6 +1146,8 @@ class Dashboard(WSHandlers):
         # The Settings tab's "Dashboard" facts: the rest of the host's
         # release identity, and the two version numbers it speaks.
         public["host_release"] = self.host_release
+        public["workspace"] = workspace_paths.describe(self.workspace_paths,
+                                                      getattr(self, "pd_link", None))
         public["host_state"] = self.host_state
         public["host_ahead"] = self.host_ahead
         public["osc_contract_version"] = osc_contract.VERSION
@@ -1351,7 +1362,9 @@ class Dashboard(WSHandlers):
             await self.ws_error(ws, f"Could not create patch {name!r}: {error}")
             return
 
-        template = os.path.join(self.patches_dir, PATCH_TEMPLATE)
+        # The template belongs to the framework: read it from the checkout,
+        # wherever the workspace's patches live.
+        template = os.path.join(REPO_DIR, "patches", PATCH_TEMPLATE)
         entrypoint = os.path.join(patch_path, "main.pd")
         template_copied = os.path.isfile(template) and not os.path.islink(template)
         try:
@@ -1967,7 +1980,7 @@ class Dashboard(WSHandlers):
             "--audio-backend", getattr(self.args, "sim_audio_backend", "none"),
             "--engine-port-base", str(getattr(self.args, "sim_engine_port_base", 16661)),
             "--manifest", manifest_path,
-            "--patches-dir", self.patches_dir]
+            "--patches-dir", self.patches_dir, "--assets-dir", self.assets_dir]
         if getattr(self.args, "sim_no_engine", False):
             command.append("--no-engine")
         if not await self.launch_supervisor(command, "simulate"):
@@ -2043,7 +2056,7 @@ class Dashboard(WSHandlers):
             "--report-port", str(self.args.listen_port), "--hb-interval", "0.2",
             "--audio-backend", getattr(self.args, "sim_audio_backend", "none"),
             "--engine-port-base", str(getattr(self.args, "sim_engine_port_base", 16661)),
-            "--manifest", manifest_path, "--patches-dir", self.patches_dir]
+            "--manifest", manifest_path, "--patches-dir", self.patches_dir, "--assets-dir", self.assets_dir]
         if getattr(self.args, "sim_no_engine", False):
             command.append("--no-engine")
         if not await self.launch_supervisor(command, "edit"):
@@ -2157,12 +2170,18 @@ def parse_args():
     parser.add_argument("--osc-target", default="255.255.255.255")
     parser.add_argument("--data-dir",
                         help="Host data root holding devices.json and current-project "
-                             "(default: this folder); given without --projects-dir, projects/ too")
+                             "(default: the workspace's host/); given without --projects-dir, "
+                             "projects/ too")
     parser.add_argument("--projects-dir",
-                        help="Folder of project folders (default: projects/ at the repo root)")
+                        help="Folder of project folders (default: the workspace's projects/)")
     parser.add_argument("--devices-file")
-    parser.add_argument("--assets-dir", default=os.path.join(REPO_DIR, "assets"))
-    parser.add_argument("--patches-dir", default=os.path.join(REPO_DIR, "patches"))
+    parser.add_argument("--assets-dir", help="Asset slots folder (default: the workspace's assets/)")
+    parser.add_argument("--patches-dir", help="Patches folder (default: the workspace's patches/)")
+    parser.add_argument("--workspace",
+                        help="Workspace folder holding projects/, patches/, assets/ and host/, "
+                             "for this run (default: the folder chosen in Settings, else workspace/ in the bopOS folder)")
+    # The file that remembers the Settings choice; tests point it at a temp file.
+    parser.add_argument("--host-settings", help=argparse.SUPPRESS)
     parser.add_argument("--public-url", help="dashboard URL nodes use for patch/asset fetches")
     parser.add_argument("--sim-audio-backend", choices=("coreaudio", "jack", "none"),
                         default="coreaudio" if sys.platform == "darwin" else "jack")
@@ -2176,8 +2195,18 @@ def parse_args():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--debug", action="store_true")
     options = parser.parse_args()
-    options.data_dir, options.projects_dir, options.projects_note = resolve_data_paths(
-        options.data_dir, options.projects_dir)
+    try:
+        paths = workspace_paths.resolve(
+            data_dir=options.data_dir, projects_dir=options.projects_dir,
+            patches_dir=options.patches_dir, assets_dir=options.assets_dir,
+            workspace=options.workspace, host_settings=options.host_settings)
+    except workspace_paths.WorkspaceError as error:
+        parser.exit(1, f"{error}\n")
+    options.workspace_paths = paths
+    options.data_dir, options.projects_dir = paths.data_dir, paths.projects_dir
+    options.patches_dir, options.assets_dir = paths.patches_dir, paths.assets_dir
+    options.projects_note = paths.note
+    options.workspace_leftover = paths.leftover
     return options
 
 
@@ -2196,6 +2225,8 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.DEBUG if options.debug else logging.INFO)
     if options.projects_note:
         logging.info(options.projects_note)
+    if options.workspace_leftover:
+        logging.warning(options.workspace_leftover)
     # Config sets up uvicorn's loggers, so the filter goes on after it.
     config = uvicorn.Config(create_app(options), host=options.host, port=options.port)
     logging.getLogger("uvicorn.error").addFilter(quiet_running_line)

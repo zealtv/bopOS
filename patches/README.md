@@ -11,7 +11,10 @@ The repository's demos are:
 - `demo-pd/` — Pure Data reference patch
 - `demo-sc/` — SuperCollider reference patch
 
-The host layout is:
+On the dashboard host your patches live in the workspace (see
+[dashboard/README.md](../dashboard/README.md#workspace)), by default
+`workspace/` inside the bopOS folder. The first start copies the demos there;
+these tracked copies stay the source. The host layout is:
 
 ```text
 bopOS/
@@ -20,11 +23,23 @@ bopOS/
       bopos-template.pd
     demo-pd/
     demo-sc/
-    <composer-name>/
     active_patch.txt
-  assets/
-    <slot>/
+  pd/
+  workspace/
+    patches/
+      demo-pd/
+      demo-sc/
+      <composer-name>/
+    assets/
+      <slot>/
+    projects/
+    host/
+    pd -> ../pd
 ```
+
+The `pd` link lets a patch's `-path ../../pd` declares find the framework from
+the workspace, so a patch reads the same on the host and on a device, where
+patches still sit in `patches/` beside `pd/`.
 
 `.templates/bopos-template.pd` is Bob's immutable Pure Data stub for the
 dashboard's **New patch** action. The hidden directory is outside patch catalog
@@ -34,8 +49,8 @@ New patch still writes the manifest and reports that `main.pd` must be supplied
 before the patch can launch.
 
 Composer-owned patch directories may be ordinary folders or independent Git
-repositories. They are ignored by the bopOS repository; only the demos are
-tracked. Device copies receive their content through dashboard push.
+repositories. They are ignored by the bopOS repository, as is the whole
+workspace; only the demos are tracked. Device copies receive their content through dashboard push.
 
 ## Required manifest
 

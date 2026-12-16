@@ -164,14 +164,47 @@ burst and reports the cross-device spread:
 
 Sim spread is a single-machine floor; the honest number is the hardware run.
 
+## Workspace
+
+The dashboard keeps your working files in one folder, the **workspace**:
+`projects/`, `patches/`, `assets/` and a `host` folder (the device registry
+`devices.json`, `current-project`, `performance.json` and saved Wi-Fi
+passphrases). By default it is `workspace/` inside the bopOS folder, which Git
+ignores and releases never include; the first start makes it, copies
+`demo-pd` and `demo-sc` into its `patches/`, and nothing in it is tracked.
+`--workspace <folder>` uses another folder for one run. **Settings →
+Workspace** shows where each folder is and how much it holds.
+
+Patches declare `-path ../../pd`, so the workspace holds a `pd` link to the
+bopOS folder's `pd/`: `pd -> ../pd` for the default workspace, the full path
+for one elsewhere. The dashboard makes or repairs the link at every start. It
+leaves a real file or folder named `pd` alone and says so, and on a drive that
+doesn't allow links it says so and carries on: the editor and Simulation pass
+the framework's folders to Pd themselves, but a patch opened by hand in Pd then
+won't find them. A patch keeps its declares byte for byte, and devices run it
+from `patches/` as before.
+
+An install from before the workspace (projects in `projects/` or
+`dashboard/projects/`, your own patches in `patches/`, slots in `assets/`,
+`dashboard/devices.json`) keeps working on those folders until you move them:
+while `workspace/` doesn't exist, start-up prints the `mkdir` and `mv` lines
+that move each one. Stop the dashboard, run them, and start it again. Nothing
+moves by itself. If files are still in the old places once `workspace/`
+exists, start-up warns and prints the lines that would move what remains.
+
+The New patch template stays with the framework, in `patches/.templates/`.
+
 ## Flags
 
 `--port` HTTP port (5580) · `--listen-port` OSC in (5550) · `--send-port` OSC
 out (6660) · `--osc-target` unicast/broadcast target (255.255.255.255) ·
-`--projects-dir` folder of project folders (`projects/` at the repo root) ·
+`--workspace` the workspace for this run (default: the folder chosen in
+Settings, else `workspace/` in the bopOS folder) ·
+`--projects-dir` folder of project folders (the workspace's `projects/`) ·
 `--data-dir` host root for the device registry and current-project
-(`dashboard/`; given without `--projects-dir`, its `projects/` holds the
-projects) · `--assets-dir` host asset folders served at `/assets` · `--patches-dir` host patch folders served at `/patches` ·
+(the workspace's `host` folder; given without `--projects-dir`, its `projects/` holds
+the projects) · `--assets-dir` host asset folders served at `/assets` · `--patches-dir` host patch folders served at `/patches` ·
+each folder flag wins over the workspace for its own folder ·
 `--public-url` URL nodes should fetch from. Nodes are told to fetch patches and
 assets from **whichever address you opened the dashboard at**, so open its LAN
 address (`./run.sh` prints it). When the dashboard is opened through `localhost`,
@@ -180,7 +213,7 @@ binds to, which on a node means the node itself), the server instead derives the
 LAN source address from each real device's route. The explicit flag remains
 useful on multi-interface or proxied installations.
 
-The defaults are the repository's `assets/` and `patches/` directories. The
+The defaults are the workspace's `assets/` and `patches/` folders. The
 Patches tab lists the project's patches (`patches` in `project.json`); the one
 the fleet runs is the Patch, tagged **Live**. **Add Existing…** lists another
 valid catalog folder in the project, and **New Version** copies the Patch's
@@ -217,15 +250,11 @@ Project state lives in `projects/<project>/project.json` (Seats,
 groups, fleet patch, current site, master and Remote commands). Geometry lives
 in `projects/<project>/sites/<site>.json`: room, listener and a positions map
 keyed by Seat id. Seats have no stored positions.
-`projects/` sits beside `patches/` and stays out of Git. A project folder may
-hold a `files` folder of its own working files, which the dashboard ignores.
-An install whose `projects/` holds no project while `dashboard/projects/` holds
-some keeps using the old folder and logs one line at start-up. To move it, stop
-the dashboard and run `mv dashboard/projects projects`; if `projects/` already
-exists, move the project folders inside it instead. If both folders hold
-projects, `projects/` wins.
-The host device registry lives in `dashboard/devices.json`, and
-`dashboard/current-project` names the open project. The Seats and Devices tabs let
+`projects/` sits in the workspace beside `patches/` and stays out of Git. A
+project folder may hold a `files` folder of its own working files, which the
+dashboard ignores. The host device registry lives in
+`workspace/host/devices.json`, and `workspace/host/current-project` names the
+open project (in the default workspace). The Seats and Devices tabs let
 you type each element's x/y relative to that origin; the dashboard converts it
 through the same assignment path used by map dragging. The Site menu switches
 geometry and replays assignments and groups to bound devices.

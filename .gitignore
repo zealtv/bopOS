@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 /run/
 /bopos.config
+/bopos.host.json
+/workspace/
 /state/
 /dashboard/installation.json
 /projects/

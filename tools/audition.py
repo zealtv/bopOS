@@ -32,6 +32,8 @@ sys.path.insert(0, os.path.join(REPO_DIR, "python"))
 import manifest as patch_manifest  # noqa: E402
 import identity  # noqa: E402
 import audition_geometry  # noqa: E402
+sys.path.append(os.path.join(REPO_DIR, "dashboard"))
+import workspace as workspace_paths  # noqa: E402
 import audition_matrix  # noqa: E402
 import asset_slots  # noqa: E402
 import paramgen  # noqa: E402
@@ -112,6 +114,21 @@ def describe_pd_candidates(app_dirs=PD_APP_DIRS):
     if bundles:
         return "bundles seen: " + ", ".join(bundles)
     return f"no Pd-*.app bundles in {', '.join(app_dirs)}"
+
+
+def pd_search_flags(repo_dir=REPO_DIR):
+    """Absolute -path flags for the framework: pd/, pd/bop and pd/bop/babs.
+
+    A patch's own declares (../../pd and friends) find these only when a pd
+    folder or link sits beside its patches folder. These flags cover a patch
+    launched from anywhere else: pd/ alone loses every bop.* abstraction, and
+    babs.* objects named without their folder need pd/bop/babs too.
+    """
+    pd_dir = os.path.join(repo_dir, "pd")
+    flags = []
+    for folder in (pd_dir, os.path.join(pd_dir, "bop"), os.path.join(pd_dir, "bop", "babs")):
+        flags += ["-path", folder]
+    return flags
 
 
 def osc_datagram(address, *args):
@@ -246,12 +263,15 @@ class AuditionRig:
             listing.sort(key=lambda item: item["name"])
         return listing
 
+    def assets_dir(self):
+        return getattr(self.args, "assets_dir", None) or os.path.join(REPO_DIR, "assets")
+
     def engine_command(self, node, patch_dir, loaded, context=None):
         entrypoint = os.path.join(patch_dir, loaded["entrypoint"])
         if context is None:
             context = runcontext.generate(os.path.basename(patch_dir),
                                           patches_dir=os.path.dirname(patch_dir),
-                                          assets_dir=os.path.join(REPO_DIR, "assets"))
+                                          assets_dir=self.assets_dir())
         if self.args.engine_command:
             values = {
                 "entrypoint": entrypoint,
@@ -285,9 +305,8 @@ class AuditionRig:
                 f"{' '.join(str(g) for g in group_protocol.wire_groups(node.groups))}"
             )
             gui = [] if getattr(self.args, "edit", False) else ["-nogui"]
-            return [self.pd_binary(), *gui, *backend, "-path",
-                    os.path.join(REPO_DIR, "pd"), "-open", entrypoint,
-                    "-send", startup]
+            return [self.pd_binary(), *gui, *backend, *pd_search_flags(),
+                    "-open", entrypoint, "-send", startup]
         return [engine, entrypoint]
 
     def pd_binary(self):
@@ -311,7 +330,7 @@ class AuditionRig:
         for node in self.nodes:
             context = runcontext.generate(os.path.basename(patch_dir),
                                           patches_dir=os.path.dirname(patch_dir),
-                                          assets_dir=os.path.join(REPO_DIR, "assets"))
+                                          assets_dir=self.assets_dir())
             command = self.engine_command(node, patch_dir, loaded, context)
             env = os.environ.copy()
             env.update({
@@ -933,7 +952,11 @@ def parse_args(argv=None):
     parser.add_argument("--report-port", type=int, default=5550)
     parser.add_argument("--cmd-port", type=int, default=6660)
     parser.add_argument("--manifest", default=DEFAULT_MANIFEST)
-    parser.add_argument("--patches-dir", default=os.path.join(REPO_DIR, "patches"))
+    parser.add_argument("--patches-dir", help="Patches folder (default: the workspace's patches/)")
+    parser.add_argument("--assets-dir", help="Asset slots folder (default: the workspace's assets/)")
+    parser.add_argument("--workspace", help="Workspace folder (default: the folder chosen in "
+                                            "the dashboard's Settings, else workspace/ in the bopOS folder)")
+    parser.add_argument("--host-settings", help=argparse.SUPPRESS)
     parser.add_argument("--bind", default="")
     parser.add_argument("--id-base", type=int, default=1)
     parser.add_argument("--engine-host", default="127.0.0.1")
@@ -952,6 +975,13 @@ def parse_args(argv=None):
     parser.add_argument("--catchup-secs", type=float, default=1.0)
     parser.add_argument("--stop-timeout", type=float, default=3.0)
     args = parser.parse_args(argv)
+    try:
+        paths = workspace_paths.resolve(patches_dir=args.patches_dir, assets_dir=args.assets_dir,
+                                        workspace=args.workspace, host_settings=args.host_settings,
+                                        need=("patches", "assets"))
+    except workspace_paths.WorkspaceError as error:
+        parser.exit(1, f"audition: {error}\n")
+    args.patches_dir, args.assets_dir = paths.patches_dir, paths.assets_dir
     if args.edit:
         args.devices = 1
     if args.devices < 1:

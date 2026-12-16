@@ -17,9 +17,11 @@ from asset_queue import clean_concurrency
 
 try:
     from . import device_aliases, show_model
+    from . import workspace as workspace_paths
 except ImportError:
     import device_aliases
     import show_model
+    import workspace as workspace_paths
 
 
 SCHEMA = 1
@@ -136,35 +138,19 @@ def patch_badge(device, desired):
     return "current"
 
 
-def has_project(folder):
-    """True when `folder` holds at least one project (a subfolder with project.json)."""
-    try:
-        return any(os.path.isfile(os.path.join(folder, name, "project.json"))
-                   for name in os.listdir(folder))
-    except OSError:
-        return False
-
-
-def resolve_data_paths(data_dir=None, projects_dir=None, repo_dir=REPO_DIR):
+def resolve_data_paths(data_dir=None, projects_dir=None, repo_dir=REPO_DIR,
+                       workspace=None, host_settings=None):
     """Settle the host data root and the projects folder -> (data_dir, projects_dir, note).
 
-    An explicit projects_dir wins. An explicit data_dir alone keeps projects
-    under it, as before. With neither, projects live in <repo>/projects, unless
-    that holds no project while <repo>/dashboard/projects holds some: an install
-    that has not moved yet keeps using the old folder, and `note` says how to
-    move it. `note` is None otherwise."""
-    default_data = os.path.join(repo_dir, "dashboard")
-    if projects_dir:
-        return data_dir or default_data, os.path.abspath(projects_dir), None
-    if data_dir:
-        return data_dir, os.path.join(os.path.abspath(data_dir), "projects"), None
-    new, old = os.path.join(repo_dir, "projects"), os.path.join(default_data, "projects")
-    if not has_project(new) and has_project(old):
-        move = (f"move each project folder from {old} into {new}" if os.path.isdir(new)
-                else f"run: mv {old} {new}")
-        return default_data, old, (f"Using projects in {old}; to keep them at the top "
-                                   f"level, stop the dashboard and {move}")
-    return default_data, new, None
+    The precedence lives in workspace.resolve: an explicit projects_dir wins, an
+    explicit data_dir alone keeps projects under it, then --workspace, then the
+    folder chosen in Settings, then <repo>/workspace. `note` is None unless the
+    resolver has something to tell the operator. Raises WorkspaceError when a
+    chosen workspace is missing."""
+    paths = workspace_paths.resolve(data_dir=data_dir, projects_dir=projects_dir,
+                                    workspace=workspace, host_settings=host_settings,
+                                    repo_dir=repo_dir, need=("host", "projects"))
+    return paths.data_dir, paths.projects_dir, paths.note
 
 
 class InstallationState:

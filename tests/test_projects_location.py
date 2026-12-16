@@ -1,4 +1,4 @@
-"""Where projects live: <repo>/projects by default, the old place as a fallback.
+"""Where projects live: the workspace's projects/ by default, or the folder a flag names.
 
 Every path here is a temporary directory; nothing touches the real projects.
 """
@@ -40,34 +40,12 @@ class ResolveTests(Temp):
     def resolve(self, data_dir=None, projects_dir=None):
         return resolve_data_paths(data_dir, projects_dir, repo_dir=str(self.repo))
 
-    def test_default_is_the_repo_top_level_without_creating_it(self):
+    def test_default_is_the_workspace_without_creating_it(self):
         data, projects, note = self.resolve()
-        self.assertEqual((data, projects, note), (str(self.repo / "dashboard"), str(self.new), None))
-        self.assertFalse(self.new.exists())
-
-    def test_old_place_alone_keeps_working_and_says_how_to_move_it(self):
-        add_project(self.old)
-        data, projects, note = self.resolve()
-        self.assertEqual((data, projects), (str(self.repo / "dashboard"), str(self.old)))
-        self.assertIn(f"mv {self.old} {self.new}", note)
-        self.assertEqual(note.count("\n"), 0)
-
-    def test_an_empty_old_folder_is_not_worth_falling_back_to(self):
-        self.old.mkdir()
-        self.assertEqual(self.resolve()[1:], (str(self.new), None))
-
-    def test_an_empty_new_folder_does_not_hide_the_old_projects(self):
-        add_project(self.old)
-        self.new.mkdir()
-        (self.new / "scratch" / "files").mkdir(parents=True)  # a folder with no project.json
-        _, projects, note = self.resolve()
-        self.assertEqual(projects, str(self.old))
-        self.assertIn(f"move each project folder from {self.old} into {self.new}", note)
-        self.assertNotIn("mv ", note)
-
-    def test_new_place_wins_when_both_hold_projects(self):
-        add_project(self.old); add_project(self.new, "other")
-        self.assertEqual(self.resolve()[1:], (str(self.new), None))
+        workspace = self.repo / "workspace"
+        self.assertEqual((data, projects, note),
+                         (str(workspace / "host"), str(workspace / "projects"), None))
+        self.assertFalse(workspace.exists())
 
     def test_explicit_data_dir_keeps_projects_under_it(self):
         add_project(self.old)
@@ -77,8 +55,10 @@ class ResolveTests(Temp):
     def test_explicit_projects_dir_wins(self):
         add_project(self.old)
         where = self.root / "mine"
-        self.assertEqual(self.resolve(projects_dir=str(where)),
-                         (str(self.repo / "dashboard"), str(where), None))
+        # The old projects folder keeps the install in the old layout, host files in dashboard/.
+        data, projects, note = self.resolve(projects_dir=str(where))
+        self.assertEqual((data, projects), (str(self.repo / "dashboard"), str(where)))
+        self.assertIn("mv ", note)
         data = self.root / "host"
         self.assertEqual(self.resolve(str(data), str(where)), (str(data), str(where), None))
 
@@ -91,11 +71,12 @@ class ResolveTests(Temp):
                          (str(data), str(where), None))
         with mock.patch.object(sys, "argv", ["server.py", "--data-dir", str(data)]):
             self.assertEqual(server.parse_args().projects_dir, str(data / "projects"))
-        with mock.patch.object(sys, "argv", ["server.py"]):
+        default = self.root / "default-workspace"
+        with mock.patch.object(sys, "argv", ["server.py"]), \
+                mock.patch.dict("os.environ", {"BOPOS_DEFAULT_WORKSPACE": str(default)}):
             options = server.parse_args()
-        self.assertEqual(options.data_dir, str(Path(server.REPO_DIR) / "dashboard"))
-        self.assertIn(Path(options.projects_dir),
-                      (Path(server.REPO_DIR) / "projects", Path(server.REPO_DIR) / "dashboard" / "projects"))
+        self.assertEqual((options.data_dir, options.projects_dir),
+                         (str(default / "host"), str(default / "projects")))
 
 
 class MigrateToolTests(Temp):

@@ -328,6 +328,17 @@ class ReleaseToolTests(unittest.TestCase):
         self.assertIn("newdir is on neither list", result.stderr)
         self.assertEqual(self.dev_git("for-each-ref", "refs/bopos-release"), "")
 
+    def test_a_force_added_workspace_stays_out_of_the_export(self):
+        self.dev_git("rm", "-q", "workspace")  # the fixture's stand-in for each private name
+        write(self.dev / "workspace/patches/mine/main.pd", "#N canvas;\n")
+        write(self.dev / "workspace/host/devices.json", "{}\n")
+        self.dev_git("add", "-f", "workspace")
+        self.dev_git("commit", "-q", "-m", "Add the workspace by mistake")
+        commit, _public_tag = self.exported()
+        names = self.dev_git("ls-tree", "--name-only", commit).split("\n")
+        self.assertNotIn("workspace", names)
+        self.assertIn("README.md", names)
+
     # export
 
     def test_export_builds_one_commit_on_the_public_tip_keeping_the_gitlink(self):

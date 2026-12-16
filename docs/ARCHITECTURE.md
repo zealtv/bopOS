@@ -159,7 +159,8 @@ engine plus a `bopos.patch.json` manifest declaring the engine, entry
 point, controllable parameters, named cues, and asset slots. The manifest
 is the single source of truth — no manifest, no launch, loudly.
 
-Distribution is host-mirrored: the dashboard machine's `patches/` folder is
+Distribution is host-mirrored: the dashboard machine's `patches/` folder (in
+its workspace, `workspace/` inside the checkout by default) is
 the catalog, and deploying converges each node's copy to the host bytes
 (diff-based, resumable, hash-verified) before switching engines — one
 confirmed operation for the whole fleet. Convergence is observable: every
@@ -177,8 +178,11 @@ Nodes persist their assignment, group membership, the last master they heard
 and patch-requested state through a framework store, so a fleet configured over
 the network runs standalone, at that level, after the router is switched off. The dashboard separately keeps
 its project state (`projects/<project>/project.json`), host device
-registry (`dashboard/devices.json`), current selection (`dashboard/current-project`) and named venue
+registry (`workspace/host/devices.json`), current selection (`workspace/host/current-project`) and named venue
 snapshots, so re-rigging in a new room is load-and-adjust, not re-author.
+All of these live in the dashboard's workspace, one folder outside Git that
+also holds the host's patches and asset slots and a `pd` link back to the
+framework.
 
 ## Safety
 

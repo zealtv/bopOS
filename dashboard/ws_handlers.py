@@ -3,6 +3,7 @@
 Handlers keep their original validation and effects. Policy declarations live
 beside each handler so adding a verb cannot silently miss a parallel guard set.
 """
+import asyncio
 import re
 import time
 import urllib.parse
@@ -12,6 +13,7 @@ import device_aliases
 import live_params
 import points
 import show_model
+import workspace as workspace_paths
 from state import FACILITATOR_COMMANDS
 from python import identity, io_protocol, performance_mode, wifi_config
 from python import manifest as patch_manifest
@@ -74,6 +76,13 @@ class WSHandlers:
     def ws_performance_locked(self, policy, data):
         locked = policy.performance(data) if callable(policy.performance) else policy.performance
         return locked and getattr(self.state, "performance", False)
+
+    @ws_handler("workspace_summary")
+    async def _ws_workspace_summary(self, kind, data, ws):
+        """Counts and sizes for Settings → Workspace, to the asking page only."""
+        result = await asyncio.to_thread(workspace_paths.summary, self.workspace_paths)
+        if ws is not None:
+            await ws.send_json({"type": "workspace_summary", "data": result})
 
     @ws_handler("capture_selection")
     async def _ws_capture_selection(self, kind, data, ws):

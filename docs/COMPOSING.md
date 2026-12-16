@@ -40,10 +40,12 @@ until the day you deploy.
 
 Two equally good ways:
 
-**Copy a demo** (in your file manager or a terminal):
+**Copy a demo** (in your file manager or a terminal), inside the
+workspace, the folder the dashboard keeps your files in (`workspace/` in the
+bopOS folder unless you chose another; **Settings → Workspace** shows it):
 
 ```sh
-cp -r patches/demo-pd patches/my-piece
+cp -r workspace/patches/demo-pd workspace/patches/my-piece
 ```
 
 then list it in your project with **Add Existing…** on the **Patches** tab.
@@ -52,8 +54,10 @@ then list it in your project with **Add Existing…** on the **Patches** tab.
 **New patch…**. It creates the folder, writes a valid manifest, copies
 the Pure Data template stub as your `main.pd`, and lists it in the project.
 
-Your folder under `patches/` is yours — the bopOS repository deliberately
-ignores it, so nothing you do there can tangle with the framework.
+Your folder under the workspace's `patches/` is yours — the bopOS repository
+deliberately ignores the workspace, so nothing you do there can tangle with
+the framework. A patch opened by hand in Pure Data finds the bopOS objects
+through the workspace's `pd` link, which the dashboard makes when it starts.
 
 ## Step 2 — declare what it is (the manifest)
 
@@ -181,7 +185,8 @@ not a supported mode.
 ## Step 6 — big media (assets)
 
 Sample libraries and other large media don't live inside your patch folder.
-Put them in a named **slot** under `assets/` on the dashboard machine:
+Put them in a named **slot** under the workspace's `assets/` on the
+dashboard machine:
 
 ```text
 assets/

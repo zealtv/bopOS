@@ -61,10 +61,15 @@ function patchPushList() {
   const reasons = devices.map(device => patchPushReason(device) || 'Will receive patch');
   const body = `<ul id="patch-push-list">${devices.map((device, index) =>
     `<li data-push-uid="${esc(device.uid)}"><strong>${esc(Identity.primary(device, installation))}</strong> <span class="dim">${esc(reasons[index])}</span></li>`).join('')}</ul>`;
-  const same = devices.length > 0 && reasons.every(reason => reason === reasons[0]);
-  return same ? Fold.html({id:'patch.push-targets', title:'Push targets',
-    summary:`${devices.length} ${devices.length === 1 ? 'device' : 'devices'} · ${reasons[0]}`, body, open:false})
-    : `<h3>Push targets</h3>${body}`;
+  // Always a fold, so a long list can be put away above the manifest editor.
+  // The summary counts each state; a mixed list starts open so the odd ones
+  // out show, until the operator's own choice is stored.
+  const counts = new Map();
+  reasons.forEach(reason => counts.set(reason, (counts.get(reason) || 0) + 1));
+  const total = `${devices.length} ${devices.length === 1 ? 'device' : 'devices'}`;
+  const summary = counts.size <= 1 ? [total, ...counts.keys()].join(' · ')
+    : [total, ...[...counts].map(([reason, count]) => `${count} ${reason.toLowerCase()}`)].join(' · ');
+  return Fold.html({id:'patch.push-targets', title:'Push targets', summary, body, open:counts.size > 1});
 }
 function renderPatchesTab() {
   const list = $("#patch-list"),

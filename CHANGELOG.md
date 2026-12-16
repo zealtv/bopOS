@@ -6,6 +6,33 @@ project storage schema. Releases with the same major number interoperate in
 one fleet subject to the compatibility exceptions recorded below. See
 [docs/releasing.md](docs/releasing.md) for the cycle.
 
+## v1.3.0 (2026-12-16): contract 1.28 · provision level 2 · schema 1
+
+- **The workspace.** The dashboard host keeps its working files in one
+  folder: `projects/`, `patches/`, `assets/` and `host/` (device registry,
+  current project, performance mode, saved Wi-Fi passphrases). By default it
+  is `workspace/` inside the bopOS folder, which Git ignores and releases
+  never include; `--workspace` names another for one run, and each folder's
+  own flag still wins. The first start copies `demo-pd` and `demo-sc` in;
+  the tracked demos stay the source, and New patch reads the template from
+  the bopOS folder. Settings shows the workspace read-only, with its folders,
+  counts and sizes.
+- **Patches find bopOS from the workspace.** The workspace holds a `pd` link
+  to the framework's `pd/` folder, made or repaired at every start, so a
+  patch's `-path ../../pd` declares work unchanged there, also when it is
+  opened by hand in Pure Data. Simulation and the patch editor now pass Pd
+  the `pd`, `pd/bop` and `pd/bop/babs` folders as well, so they work without
+  the link. Settings shows whether the link is in place.
+- **Moving an existing install.** An install with its projects, patches,
+  slots or `dashboard/devices.json` in the old places keeps using them until
+  they move: start-up prints the `mkdir` and `mv` lines to run with the
+  dashboard stopped. Nothing moves by itself.
+- **Push targets fold away.** In the Patches tab, the Push targets list is
+  always a fold, so a long list can be put away above the manifest editor.
+  Its summary counts the devices and each push state; it opens by itself
+  when the devices differ.
+- No change to the devices or the OSC contract.
+
 ## v1.2.0 (2026-12-16): contract 1.28 · provision level 2 · schema 1
 
 - **Faster asset updates.** Before fetching, a device no longer re-reads

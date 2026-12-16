@@ -127,6 +127,7 @@ bash/        boot, engine lifecycle, update, provisioning scripts
 dashboard/   FastAPI/WebSocket server and the browser UI
 docs/        guides, architecture, and the OSC contract
 patches/     installed patches; demo-pd and demo-sc starting points
+workspace/   on the dashboard host: your projects, patches, assets (not in Git)
 pd/          bopOS Pure Data adapters and the bop submodule
 python/      node service, persistence, sync, spatial math, I2C bridge
 tools/       simfleet, audition rig, sync and performance harnesses

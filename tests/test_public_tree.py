@@ -188,6 +188,32 @@ class PublicTreeTests(unittest.TestCase):
                 ["docs/guide.md:1: private dot-directory path: '.loom'",
                  "docs/guide.md:1: private primitive name or record id: 'loom'"])
 
+    def test_the_workspace_is_never_scanned(self):
+        # The host's working files may name an installation; none of them is
+        # exported. Checked in a Git fixture with this checkout's .gitignore
+        # (untracked files are listed unless ignored) and in a plain copy.
+        specific = "a patch for " + "Kite" + " Choir\n"
+        for use_git in (True, False):
+            with self.subTest(git=use_git), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "README.md").write_text("clean\n")
+                (root / "workspace" / "patches" / "mine").mkdir(parents=True)
+                (root / "workspace" / "patches" / "mine" / "notes.md").write_text(specific)
+                if use_git:
+                    (root / ".gitignore").write_text((ROOT / ".gitignore").read_text())
+                    subprocess.run(["git", "init", "-q"], cwd=root, env=fixture_git.environment(),
+                                   check=True)
+                    self.assertTrue(is_git_checkout(root))
+                    ignored = subprocess.run(
+                        ["git", "check-ignore", "-q", "workspace/patches/mine/notes.md"],
+                        cwd=root, env=fixture_git.environment())
+                    self.assertEqual(ignored.returncode, 0)
+                self.assertEqual(leaks(root), [])
+                self.assertEqual(len(leaks(root, exceptions={})), 0)
+
+    def test_the_workspace_is_private_in_the_manifest(self):
+        self.assertIn("workspace", PRIVATE_TOP_LEVEL)
+
     def test_explicit_exception_is_honoured(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

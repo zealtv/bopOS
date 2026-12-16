@@ -50,3 +50,7 @@ private AGENTS.md
 private CLAUDE.md
 private inbox
 private scratch
+
+# The host's working files (projects, patches, assets, host settings) live in
+# workspace/, which git ignores; this line keeps a forced add out of a release.
+private workspace

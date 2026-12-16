@@ -17,6 +17,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "dashboard"))
 from state import InstallationState, resolve_data_paths
+from workspace import REPO_DIR, WorkspaceError
 from migrate_sites import split_geometry, venue_sites
 from migrate_shows import install_show
 
@@ -117,13 +118,21 @@ def main():
     parser.add_argument("--show", type=Path,
                         help="Show file to copy into the project's shows as its current show")
     parser.add_argument("--data-dir", type=Path,
-                        help="Host data root (default: dashboard/); projects go where the "
+                        help="Host data root (default: the workspace's host/); projects go where the "
                              "dashboard finds them, or in its projects/ when given")
     parser.add_argument("--project", help="Destination project folder name")
+    parser.add_argument("--workspace", type=Path,
+                        help="Workspace folder (default: the folder chosen in the dashboard's "
+                             "Settings, else workspace/ in the bopOS folder)")
+    parser.add_argument("--host-settings", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.source is None and args.show is None:
         parser.error("give an installation.json, --show FILE, or both")
-    data_dir, projects_dir, note = resolve_data_paths(args.data_dir)
+    try:
+        data_dir, projects_dir, note = resolve_data_paths(
+            args.data_dir, None, REPO_DIR, args.workspace, args.host_settings)
+    except WorkspaceError as error:
+        parser.exit(1, f"{error}\n")
     if note:
         print(note)
     try:

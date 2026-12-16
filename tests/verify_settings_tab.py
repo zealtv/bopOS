@@ -131,9 +131,12 @@ def main():
                                        "#settings-dashboard-panel button").count() == 0)
 
                 # ---- event lead: one installation setting, its own section ---
-                check("Event lead has its own small section after Dashboard",
+                # Workspace sits between Dashboard and Event lead.
+                check("Event lead has its own small section after Dashboard and Workspace",
                       page.locator("#settings-event-title").inner_text().strip().lower() == "event lead"
                       and page.evaluate("""() => document.getElementById('settings-dashboard-panel')
+                        .nextElementSibling.id === 'settings-workspace-panel'
+                        && document.getElementById('settings-workspace-panel')
                         .nextElementSibling.id === 'settings-event-panel'"""))
                 check("the Event lead section holds exactly one control, labelled",
                       page.locator("#settings-event-panel input, #settings-event-panel select, "

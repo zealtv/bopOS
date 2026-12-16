@@ -63,6 +63,8 @@ import node_protocol  # noqa: E402
 import io_protocol  # noqa: E402
 import performance_mode  # noqa: E402
 import io_stream  # noqa: E402
+sys.path.append(os.path.join(REPO_DIR, "dashboard"))
+import workspace as workspace_paths  # noqa: E402
 from pyOSC3 import OSCBundle, OSCMessage
 
 HOSTNAME_RE = node_protocol.HOSTNAME_RE
@@ -1437,10 +1439,15 @@ def parse_args():
     parser.add_argument("--protocol", choices=("v1",), default="v1")
     parser.add_argument("--manifest",
                         help="bopos.patch.json served on /os/params (default: patches/demo-pd)")
-    parser.add_argument("--patches-dir", default=PATCHES_DIR,
-                        help="host patch root used for simulated content fingerprints")
-    parser.add_argument("--assets-dir", default=ASSETS_DIR,
-                        help="host asset root used for simulated content fingerprints")
+    parser.add_argument("--patches-dir",
+                        help="host patch root used for simulated content fingerprints "
+                             "(default: the workspace's patches/)")
+    parser.add_argument("--assets-dir",
+                        help="host asset root used for simulated content fingerprints "
+                             "(default: the workspace's assets/)")
+    parser.add_argument("--workspace", help="Workspace folder (default: the folder chosen in "
+                                            "the dashboard's Settings, else workspace/ in the bopOS folder)")
+    parser.add_argument("--host-settings", help=argparse.SUPPRESS)
     parser.add_argument("--sync-skew-ms", type=float, default=0.0,
                         help="max abs fake clock skew vs leader, random +/- per device")
     parser.add_argument("--sync-jitter-ms", type=float, default=0.0,
@@ -1457,6 +1464,13 @@ def parse_args():
                              "'2/2,1/2,-'; '-' simulates a node that does not report "
                              "them (default: none report)")
     args = parser.parse_args()
+    try:
+        paths = workspace_paths.resolve(patches_dir=args.patches_dir, assets_dir=args.assets_dir,
+                                        workspace=args.workspace, host_settings=args.host_settings,
+                                        need=("patches", "assets"))
+    except workspace_paths.WorkspaceError as error:
+        parser.exit(1, f"simfleet: {error}\n")
+    args.patches_dir, args.assets_dir = paths.patches_dir, paths.assets_dir
     counts = (args.unresponsive, args.unassigned, args.wired, args.engine_dead, args.ephemeral)
     if args.devices < 0 or any(value < 0 or value > args.devices for value in counts):
         parser.error("device counts must satisfy 0 <= count <= devices")

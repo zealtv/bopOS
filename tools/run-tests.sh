@@ -38,6 +38,12 @@ fi
 
 cd "$repo_dir" || exit 2
 export PYTHONDONTWRITEBYTECODE=1
+# No test reads or writes this checkout's own bopos.host.json or workspace/:
+# point both defaults into a folder removed on exit.
+host_settings_dir=$(mktemp -d "${TMPDIR:-/tmp}/bopos-tests.XXXXXX") || exit 2
+trap 'rm -rf "${host_settings_dir:?}"' EXIT
+export BOPOS_HOST_SETTINGS="$host_settings_dir/bopos.host.json"
+export BOPOS_DEFAULT_WORKSPACE="$host_settings_dir/workspace"
 
 run_fast() {
     echo "=== fast: browser-free living suite ==="
