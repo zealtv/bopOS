@@ -726,5 +726,47 @@ class DashboardSettingsTests(Temp):
         self.assertEqual(public["workspace"]["pd_link"]["state"], "linked")
 
 
+class OpenFolderTests(Temp):
+    """Settings → Workspace → Open in Finder (workspace.open_folder)."""
+
+    def test_a_page_on_the_host_opens_the_folder(self):
+        with mock.patch.object(workspace, "opener", return_value="open"), \
+                mock.patch.object(workspace.subprocess, "Popen") as popen:
+            workspace.open_folder(self.root, "127.0.0.1")
+        self.assertEqual(popen.call_args.args[0], ["open", self.root])
+
+    def test_a_page_on_another_device_is_refused(self):
+        with mock.patch.object(workspace, "opener", return_value="open"), \
+                mock.patch.object(workspace.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(WorkspaceError, "only from a browser on this computer"):
+                workspace.open_folder(self.root, "192.168.1.20")
+            with self.assertRaises(WorkspaceError):
+                workspace.open_folder(self.root, None)
+        popen.assert_not_called()
+
+    def test_no_opener_or_no_folder_is_refused(self):
+        with mock.patch.object(workspace, "opener", return_value=None), \
+                mock.patch.object(workspace.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(WorkspaceError, "no file browser"):
+                workspace.open_folder(self.root, "::1")
+        with mock.patch.object(workspace, "opener", return_value="open"), \
+                mock.patch.object(workspace.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(WorkspaceError, "isn't there"):
+                workspace.open_folder(os.path.join(self.root, "gone"), "::1")
+        popen.assert_not_called()
+
+    def test_opener_by_platform(self):
+        with mock.patch.object(workspace.sys, "platform", "darwin"):
+            self.assertEqual(workspace.opener(), "open")
+        with mock.patch.object(workspace.sys, "platform", "linux"), \
+                mock.patch.object(workspace.shutil, "which", return_value="/usr/bin/xdg-open"):
+            self.assertEqual(workspace.opener(), "xdg-open")
+        with mock.patch.object(workspace.sys, "platform", "linux"), \
+                mock.patch.object(workspace.shutil, "which", return_value=None):
+            self.assertIsNone(workspace.opener())
+        with mock.patch.object(workspace.sys, "platform", "win32"):
+            self.assertIsNone(workspace.opener())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,8 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
+import sys
 import tempfile
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -323,6 +325,34 @@ def describe_pd_link(paths, report=None):
     return {"state": state, "target": target}
 
 
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def opener():
+    """The command that shows a folder in the host's file browser (Finder on
+    macOS), or None when this host has none."""
+    if sys.platform == "darwin":
+        return "open"
+    if sys.platform.startswith("linux") and shutil.which("xdg-open"):
+        return "xdg-open"
+    return None
+
+
+def open_folder(folder, client_host):
+    """Show `folder` in the host's file browser. Only a page on the host itself
+    may ask: the window opens on the host's screen, not the asking device's."""
+    if client_host not in LOOPBACK:
+        raise WorkspaceError("Open in Finder works only from a browser on this computer.")
+    command = opener()
+    if not command:
+        raise WorkspaceError("This computer has no file browser the dashboard can open.")
+    if not os.path.isdir(folder):
+        raise WorkspaceError(f"{folder} isn't there.")
+    subprocess.Popen([command, folder], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
 def describe(paths, pd_link_report=None):
     """The workspace as the Settings tab shows it: no counts, which cost a walk."""
     return {
@@ -331,6 +361,7 @@ def describe(paths, pd_link_report=None):
         "source": paths.source,
         "chosen": paths.chosen,
         "checkout": paths.repo_dir,
+        "can_open": opener() is not None,
         "folders": {name: {"path": paths.folder(name),
                            "shown": relative_name(paths.folder(name), paths.root),
                            "flag": paths.flags[name]}

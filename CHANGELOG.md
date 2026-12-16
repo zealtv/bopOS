@@ -6,6 +6,20 @@ project storage schema. Releases with the same major number interoperate in
 one fleet subject to the compatibility exceptions recorded below. See
 [docs/releasing.md](docs/releasing.md) for the cycle.
 
+## v1.3.1 (2026-12-17): contract 1.28 · provision level 2 · schema 1
+
+- **Open the workspace from Settings.** Settings → Workspace has an **Open in
+  Finder** button that shows the workspace in the host's file browser
+  (Finder on macOS, the desktop's file manager on Linux through `xdg-open`).
+  It appears only on a page opened on the host itself, since the window opens
+  on the host's screen; the dashboard refuses the request from any other
+  device.
+- **The bopOS folder's `assets/` and `patches/` say where your files go.**
+  Both READMEs now open with a direction not to put anything there on the
+  dashboard computer, and point to the workspace's `assets/` and `patches/`
+  instead. On a device, those folders still hold what the dashboard sends.
+- No change to the devices, the OSC contract or file formats.
+
 ## v1.3.0 (2026-12-16): contract 1.28 · provision level 2 · schema 1
 
 - **The workspace.** The dashboard host keeps its working files in one

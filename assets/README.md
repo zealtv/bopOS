@@ -1,10 +1,20 @@
 # Assets
 
-This directory is the host catalog for project media and data deployed by
-bopOS. Each top-level folder is one independently managed **asset slot**:
+> **On the dashboard computer, don't put anything in this folder.**
+> Your asset slots go in the workspace's `assets/` folder, by default
+> `workspace/assets/` inside this bopOS folder. In the dashboard,
+> **Settings → Workspace** shows where it is, and **Open in Finder** opens it.
+> The dashboard doesn't read this folder: a slot left here isn't sent anywhere,
+> and start-up prints the lines that move it into the workspace.
+>
+> On a device, this folder is where the slots the dashboard sends are
+> installed. The device manages it; you don't need to touch it there either.
+
+An **asset slot** is one independently managed folder of project media or data
+deployed by bopOS. On the dashboard computer it lives in the workspace:
 
 ```text
-assets/
+workspace/assets/
   belief-system-000/
     voices/
     textures/
@@ -28,7 +38,7 @@ slots like any other asset content.
 
 ![The Assets tab comparing the host catalog with one device's observed inventory](../docs/images/tab-assets.png)
 
-1. Copy or create the slot folder under `assets/` on the dashboard host.
+1. Copy or create the slot folder in the workspace's `assets/` on the dashboard host.
 2. Open **Assets** in the dashboard and refresh the host catalog.
 3. Choose **All** (every online physical device that is assigned to a Seat) or
    one such device.
@@ -61,7 +71,8 @@ and fingerprints.
 
 ## Repository boundary
 
-Asset content is intentionally ignored by Git because it may be large or
-installation-specific. This README is the only tracked file in `assets/`.
+Asset content is intentionally kept out of Git because it may be large or
+installation-specific: the workspace is ignored, and this README is the only
+tracked file in `assets/`.
 Distribute slot content through the dashboard workflow or the installation's
 separate media storage—not by committing it to the bopOS repository.

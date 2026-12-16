@@ -84,6 +84,17 @@ class WSHandlers:
         if ws is not None:
             await ws.send_json({"type": "workspace_summary", "data": result})
 
+    @ws_handler("open_workspace")
+    async def _ws_open_workspace(self, kind, data, ws):
+        """Show the workspace in Finder, for a page on the host itself."""
+        socket = getattr(ws, "socket", ws)
+        client = getattr(socket, "client", None)
+        try:
+            await asyncio.to_thread(workspace_paths.open_folder, self.workspace_paths.root,
+                                    client.host if client else None)
+        except (workspace_paths.WorkspaceError, OSError) as error:
+            await self.ws_error(ws, str(error))
+
     @ws_handler("capture_selection")
     async def _ws_capture_selection(self, kind, data, ws):
         if ws in self.monitor_transport.clients:

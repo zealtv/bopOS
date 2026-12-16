@@ -19,6 +19,9 @@
   const FOLDER_NOUNS = {projects: ["project", "projects"], patches: ["patch", "patches"],
                         assets: ["slot", "slots"]};
   const HOST_FILES = "device names, performance mode, saved Wi-Fi passphrases";
+  // Open in Finder opens a window on the host's screen, so only a page on the
+  // host itself offers it (the server checks too).
+  const ON_HOST = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(location.hostname);
   let workspace = null;
   let workspaceKey = "";
   let workspaceSummary = null;
@@ -82,6 +85,8 @@
         folderNote(name, folder, workspaceSummary?.[name]);
     });
     renderLink(workspace.pd_link);
+    const open = $id("settings-workspace-open");
+    if (open) open.hidden = !(workspace.can_open && ON_HOST);
   }
 
   function askWorkspaceSummary() {
@@ -126,6 +131,8 @@
       ws.send("set_event_lead", {ms});
     });
   }
+
+  $id("settings-workspace-open")?.addEventListener("click", () => ws.send("open_workspace", {}));
 
   ws.on("state", render);
   ws.on("workspace_summary", (summary) => {

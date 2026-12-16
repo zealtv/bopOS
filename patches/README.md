@@ -1,15 +1,22 @@
 # Patches
 
-`patches/` is the host-side authoring root and mirrors the patch layout on
-bopOS nodes. Each immediate child directory is one patch. Patch authors can
-work here without installing or importing bopOS separately. The step-by-step
-authoring and deployment guide is [docs/COMPOSING.md](../docs/COMPOSING.md);
-this file is the layout and manifest reference.
+> **On the dashboard computer, don't put your patches in this folder.**
+> Your patches go in the workspace's `patches/` folder, by default
+> `workspace/patches/` inside this bopOS folder. In the dashboard,
+> **Settings → Workspace** shows where it is, and **Open in Finder** opens it;
+> **New patch** creates patches there for you. The dashboard doesn't read this
+> folder for your patches: one left here isn't listed or sent, and start-up
+> prints the lines that move it into the workspace.
+>
+> This folder holds only what ships with bopOS: the demos `demo-pd/` and
+> `demo-sc/` (the dashboard copies them into the workspace when it starts), and
+> the template New patch uses. On a device, it is where the patches the
+> dashboard sends are installed.
 
-The repository's demos are:
-
-- `demo-pd/` — Pure Data reference patch
-- `demo-sc/` — SuperCollider reference patch
+Each immediate child directory of a `patches/` folder is one patch, laid out
+the same on the dashboard computer and on devices. The step-by-step authoring
+and deployment guide is [docs/COMPOSING.md](../docs/COMPOSING.md); this file
+is the layout and manifest reference.
 
 On the dashboard host your patches live in the workspace (see
 [dashboard/README.md](../dashboard/README.md#workspace)), by default

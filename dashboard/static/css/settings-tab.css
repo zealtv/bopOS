@@ -21,3 +21,6 @@
 .settings-workspace-folder code{min-width:84px}
 .settings-event-lead{align-items:center}
 #event-lead-ms{width:76px;min-height:var(--row-h);padding:var(--pad-control);border:1px solid var(--control-line);border-radius:var(--radius-control);background:var(--input);color:var(--text);font:inherit;font-size:13px;font-variant-numeric:tabular-nums}
+
+/* Open in Finder sits beside the Workspace heading; keep its label on one line. */
+#settings-workspace-open { flex: none; white-space: nowrap; }
