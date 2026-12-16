@@ -163,7 +163,9 @@ def run(browser, base, theme):
     page.goto(base + "#show")
     page.wait_for_selector("#ws-status.online", state="attached")
     page.wait_for_selector("#initial-loading", state="hidden")
-    page.wait_for_function("() => Object.values(installation.devices || {}).length >= 3")
+    page.wait_for_function(
+        "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+        arg=["02:53:49:4d:00:01", "02:53:49:4d:00:02", "02:53:49:4d:00:03"])
     page.wait_for_selector("#show-root .show-rows")
     where = "390/" + theme
 

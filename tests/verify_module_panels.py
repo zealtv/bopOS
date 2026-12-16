@@ -65,7 +65,9 @@ def main():
                     }""")
                     page.goto(base+'#devices')
                     page.wait_for_function('uid => !!installation.devices[uid]?.report?.io?.modules?.adc', arg=UID_A)
-                    page.wait_for_function('Object.keys(installation.devices).length === 2')
+                    page.wait_for_function(
+                        "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                        arg=[UID_A, "02:53:49:4d:00:02"])
                     page.locator('#device-roster .device-row[data-uid="%s"] strong' % UID_A).click()
                     page.evaluate('''() => {
                         window.writes=[];

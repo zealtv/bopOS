@@ -768,7 +768,8 @@ def main():
                 page.goto(base_url + "/facilitator")
                 page.wait_for_selector('.live-card[data-live-scope="all"]')
                 page.wait_for_function(
-                    "() => Object.keys(installation.devices||{}).length === 2")
+                    "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                    arg=UIDS)
 
                 check("component is loaded on the facilitator page",
                       page.evaluate(

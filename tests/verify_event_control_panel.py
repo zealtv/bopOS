@@ -378,7 +378,8 @@ def main():
                 # One document now: the surface's frame IS the page's.
                 live_frame = page.main_frame
                 live_frame.wait_for_function(
-                    "() => Object.keys(installation.devices || {}).length === 2")
+                    "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                    arg=[UID_A, UID_B])
 
                 # --- declared event row anatomy ---
                 section = frame.locator(

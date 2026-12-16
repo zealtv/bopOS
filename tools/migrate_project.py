@@ -16,7 +16,7 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "dashboard"))
-from state import InstallationState
+from state import InstallationState, resolve_data_paths
 from migrate_sites import split_geometry, venue_sites
 from migrate_shows import install_show
 
@@ -27,18 +27,18 @@ def _project_name(value):
     return value
 
 
-def migrate_show(show_file, data_dir, project=None, backup=True):
+def migrate_show(show_file, data_dir, project=None, backup=True, projects_dir=None):
     """Copy one show file, byte for byte, into the project's shows as current."""
     show_file, root = Path(show_file), Path(data_dir)
     if project is None:
         project = (root / "current-project").read_text(encoding="utf-8").removesuffix("\n").removesuffix("\r")
-    directory = root / "projects" / _project_name(project)
+    directory = Path(projects_dir or root / "projects") / _project_name(project)
     if not (directory / "project.json").is_file():
         raise FileNotFoundError(f"No project at {directory}")
     return install_show(directory, show_file.read_bytes(), backup)
 
 
-def migrate(source, data_dir, project=None, show_file=None):
+def migrate(source, data_dir, project=None, show_file=None, projects_dir=None):
     source, root = Path(source), Path(data_dir)
     doc = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(doc, dict):
@@ -51,7 +51,7 @@ def migrate(source, data_dir, project=None, show_file=None):
         show_file = source.parent / "shows" / (current_show.strip() + ".json")
         if not show_file.is_file():
             show_file = None
-    directory = root / "projects" / project
+    directory = Path(projects_dir or root / "projects") / project
     destinations = (directory / "project.json", root / "devices.json",
                     root / "current-project")
     if directory.exists() or directory.is_symlink() or any(
@@ -80,6 +80,7 @@ def migrate(source, data_dir, project=None, show_file=None):
         if state._load_invalid:
             raise ValueError("Source failed project or device registry validation")
         project_doc, registry = state.durable(), state.device_registry
+    root.mkdir(parents=True, exist_ok=True)  # the registry lives here, apart from a separate projects folder
     directory.mkdir(parents=True, exist_ok=False)
     created = []
     try:
@@ -97,7 +98,7 @@ def migrate(source, data_dir, project=None, show_file=None):
                 created.append(path)
                 target.write(body)
         if show_file is not None:
-            destinations += (migrate_show(show_file, root, project, backup=False),)
+            destinations += (migrate_show(show_file, root, project, backup=False, projects_dir=projects_dir),)
     except Exception:
         for path in reversed(created):
             path.unlink()
@@ -115,16 +116,21 @@ def main():
                         help="Existing installation.json")
     parser.add_argument("--show", type=Path,
                         help="Show file to copy into the project's shows as its current show")
-    parser.add_argument("--data-dir", type=Path, default=REPO / "dashboard")
+    parser.add_argument("--data-dir", type=Path,
+                        help="Host data root (default: dashboard/); projects go where the "
+                             "dashboard finds them, or in its projects/ when given")
     parser.add_argument("--project", help="Destination project folder name")
     args = parser.parse_args()
     if args.source is None and args.show is None:
         parser.error("give an installation.json, --show FILE, or both")
+    data_dir, projects_dir, note = resolve_data_paths(args.data_dir)
+    if note:
+        print(note)
     try:
         if args.source is None:
-            paths = (migrate_show(args.show, args.data_dir, args.project),)
+            paths = (migrate_show(args.show, data_dir, args.project, projects_dir=projects_dir),)
         else:
-            paths = migrate(args.source, args.data_dir, args.project, args.show)
+            paths = migrate(args.source, data_dir, args.project, args.show, projects_dir)
     except (OSError, ValueError, TypeError) as error:
         parser.exit(1, f"Migration refused: {error}\n")
     for path in paths:

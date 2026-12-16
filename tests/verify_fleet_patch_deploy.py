@@ -149,8 +149,8 @@ def main():
             ], cwd=REPO, stdout=server_log, stderr=subprocess.STDOUT)
             wait_http(base_url, server)
             fleet = subprocess.Popen([
-                sys.executable, os.path.join(REPO, "tools", "simfleet.py"),
-                "--devices", "2", "--target", "127.0.0.1",
+                sys.executable, os.path.join(REPO, "tests", "simfleet_patch_list_loss.py"),
+                "--devices", "2", "--target", "127.0.0.1", "--drop", "0",
                 "--report-port", str(listen_port), "--cmd-port", str(send_port),
                 "--hb-interval", "0.2", "--fetch-seconds", "0.3",
                 "--patches-dir", patches,
@@ -178,7 +178,8 @@ def main():
                 page.goto(base_url)
                 page.wait_for_selector("#ws-status.online")
                 page.wait_for_function(
-                    "() => Object.keys(installation.devices||{}).length === 2")
+                    "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                    arg=[UID_A, UID_B])
                 page.wait_for_function(
                     "uid => Array.isArray(installation.devices?.[uid]?.patches)",
                     arg=UID_A)
@@ -196,12 +197,24 @@ def main():
                 check("Set Live refuses a patch outside the project",
                       page.evaluate("() => installation.fleet_patch") is None)
 
-                # --- deploy alpha to the whole fleet: both converge ---
+                # Lose one post-fetch inventory reply; both boxes must still switch
+                # promptly without selecting a device to trigger a manual query.
+                started = time.monotonic()
                 deploy_fleet(page, "alpha")
                 page.wait_for_function(
                     "() => installation.fleet_patch?.name === 'alpha'"
                     " && document.querySelector('#fleet-patch-summary')?.innerText.includes('2 current')",
                     timeout=15000)
+                elapsed = time.monotonic() - started
+                check(f"lost post-fetch inventory recovers within twelve seconds ({elapsed:.3f}s)",
+                      elapsed < 12)
+                fleet_log.flush()
+                with open(fleet_log_path, encoding="utf-8") as source:
+                    log = source.read()
+                    check("simfleet dropped exactly one post-fetch inventory reply",
+                          log.count("TEST: dropped first post-fetch /os/patches reply") == 1)
+                    check("host re-queried the lossy box before fleet convergence",
+                          "TEST: received another patches query for lossy box" in log)
                 check("whole-fleet deploy converges both assigned devices",
                       page.evaluate("uid => installation.devices[uid].patch_badge", arg=UID_A) == "current"
                       and page.evaluate("uid => installation.devices[uid].patch_badge", arg=UID_B) == "current")

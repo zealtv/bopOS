@@ -191,8 +191,7 @@ assets/
 ```
 
 Declare the slot in your manifest (`"slots": ["my-piece-samples"]`), send it
-from the **Assets** tab (one device at a time — select the target device,
-then **Send**), and select its absolute folder path from the asset-slot list
+from the **Assets** tab (choose **All** or one device, then **Send**), and select its absolute folder path from the asset-slot list
 that arrives on `bopos-context` at launch. Adding or removing a slot changes
 that list on the next engine start; updating files inside an already-listed
 slot remains visible in place. Keeping media out of the patch keeps deploys

@@ -13,6 +13,7 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if REPO_DIR not in sys.path:
     sys.path.insert(0, REPO_DIR)
 from python import wifi_config
+from asset_queue import clean_concurrency
 
 try:
     from . import device_aliases, show_model
@@ -135,6 +136,37 @@ def patch_badge(device, desired):
     return "current"
 
 
+def has_project(folder):
+    """True when `folder` holds at least one project (a subfolder with project.json)."""
+    try:
+        return any(os.path.isfile(os.path.join(folder, name, "project.json"))
+                   for name in os.listdir(folder))
+    except OSError:
+        return False
+
+
+def resolve_data_paths(data_dir=None, projects_dir=None, repo_dir=REPO_DIR):
+    """Settle the host data root and the projects folder -> (data_dir, projects_dir, note).
+
+    An explicit projects_dir wins. An explicit data_dir alone keeps projects
+    under it, as before. With neither, projects live in <repo>/projects, unless
+    that holds no project while <repo>/dashboard/projects holds some: an install
+    that has not moved yet keeps using the old folder, and `note` says how to
+    move it. `note` is None otherwise."""
+    default_data = os.path.join(repo_dir, "dashboard")
+    if projects_dir:
+        return data_dir or default_data, os.path.abspath(projects_dir), None
+    if data_dir:
+        return data_dir, os.path.join(os.path.abspath(data_dir), "projects"), None
+    new, old = os.path.join(repo_dir, "projects"), os.path.join(default_data, "projects")
+    if not has_project(new) and has_project(old):
+        move = (f"move each project folder from {old} into {new}" if os.path.isdir(new)
+                else f"run: mv {old} {new}")
+        return default_data, old, (f"Using projects in {old}; to keep them at the top "
+                                   f"level, stop the dashboard and {move}")
+    return default_data, new, None
+
+
 class InstallationState:
     # top-down floor plan in metres: origin top-left, x right, y down —
     # the spatial-audio work consumes these coordinates, keep them explicit
@@ -142,8 +174,11 @@ class InstallationState:
     # the country the loaded project file carries, written back unchanged (wifi_config.stored_list)
     wifi_file_country = None
 
-    def __init__(self, data_dir, devices_file=None, *, project=None, read_only=False):
+    def __init__(self, data_dir, devices_file=None, *, project=None, read_only=False,
+                 projects_dir=None):
         self.data_dir = os.path.abspath(data_dir)
+        # Where the project folders live: beside the host files unless told otherwise.
+        self.projects_dir = os.path.abspath(projects_dir) if projects_dir else os.path.join(self.data_dir, "projects")
         # show file path -> (stat identity, step count); see show_step_counts.
         self._show_step_cache = {}
         # Host-global session choice, never replaced by opening a project.
@@ -166,7 +201,7 @@ class InstallationState:
             selection_invalid = os.path.lexists(self.current_path)
         except (OSError, ValueError):
             selection_invalid = True
-        self.path = os.path.join(self.data_dir, "projects",
+        self.path = os.path.join(self.projects_dir,
                                  self.project if not selection_invalid else "default",
                                  "project.json")
         self.data = {"schema": SCHEMA, "current_site": "default",
@@ -175,6 +210,7 @@ class InstallationState:
                      "devices": {}, "device_registry": {}, "muted": False,
                      "room": dict(self.DEFAULT_ROOM), "master": 1.0,
                      "event_lead_ms": 500,
+                     "asset_send_concurrency": 1,
                      "facilitator_commands": [],
                      "fleet_patch": None,
                      "patches": [],
@@ -278,6 +314,8 @@ class InstallationState:
                 self.data["master"] = self.clean_master(loaded.get("master"))
                 self.data["event_lead_ms"] = self.clean_event_lead_ms(
                     loaded.get("event_lead_ms"))
+                self.data["asset_send_concurrency"] = clean_concurrency(
+                    loaded.get("asset_send_concurrency"))
                 self.data["facilitator_commands"] = self.clean_facilitator_commands(
                     loaded.get("facilitator_commands"))
                 self.data["fleet_patch"] = self.clean_fleet_patch(loaded.get("fleet_patch"))
@@ -483,8 +521,15 @@ class InstallationState:
         return True
 
     def public(self):
+        # Bound boxes remain browsable after a restart, without inventing live
+        # observations or adding them to the bridge's runtime device set.
+        devices = dict(self.devices)
+        for seat in self.seats.values():
+            uid = seat.get("bound")
+            if uid and uid not in devices:
+                devices[uid] = self._runtime_device(uid)
         # Geometry is a derived view for map/inspector clients, never Seat storage.
-        return dict(self.data, project=self.project, patches=self.project_patches(),
+        return dict(self.data, devices=devices, project=self.project, patches=self.project_patches(),
                     projects=self.project_summaries(), site_rooms=self.site_rooms(),
                     sites=sorted(set(self.list_sites()) | {self.data["current_site"]}),
                     shows=self.list_shows(), show_steps=self.show_step_counts(),
@@ -497,6 +542,8 @@ class InstallationState:
                 "master": self.data.get("master_destination", self.data.get("master", 1.0)),
                 "event_lead_ms": self.clean_event_lead_ms(
                     self.data.get("event_lead_ms")),
+                "asset_send_concurrency": clean_concurrency(
+                    self.data.get("asset_send_concurrency")),
                 "facilitator_commands": self.clean_facilitator_commands(
                     self.data.get("facilitator_commands")),
                 "fleet_patch": self.clean_fleet_patch(self.data.get("fleet_patch")),
@@ -1195,13 +1242,13 @@ class InstallationState:
     def project_directory(self, name):
         if not self.valid_site_name(name):
             raise ValueError("Project")
-        directory = os.path.join(self.data_dir, "projects", name)
+        directory = os.path.join(self.projects_dir, name)
         if os.path.islink(directory):
             raise ValueError("Project")
         return directory
 
     def list_projects(self):
-        root = os.path.join(self.data_dir, "projects")
+        root = self.projects_dir
         try:
             return sorted(name for name in os.listdir(root)
                           if self.valid_site_name(name)
@@ -1214,7 +1261,8 @@ class InstallationState:
         directory = self.project_directory(name)
         if not os.path.isfile(os.path.join(directory, "project.json")):
             raise ValueError("Project")
-        candidate = InstallationState(self.data_dir, project=name, read_only=True)
+        candidate = InstallationState(self.data_dir, project=name, read_only=True,
+                                       projects_dir=self.projects_dir)
         candidate._require_valid_load()
         return candidate
 

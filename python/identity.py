@@ -126,6 +126,24 @@ def seed_hashes(root, directory, files):
     save_hash_cache(root)
 
 
+def cached_digest(path):
+    """The stored sha256 for `path` if its stat signature still matches, else None.
+
+    Never reads file contents. A file changed by any write (inode, mtime,
+    ctime or size) misses, and so does one the cache never saw.
+    """
+    path = os.path.abspath(path)
+    try:
+        signature = _signature(os.stat(path))
+    except OSError:
+        return None
+    with _cache_lock:
+        cached = _file_hashes.get(path)
+    if cached is None or cached[0] != signature:
+        return None
+    return cached[1]
+
+
 def cached_directory_info(root):
     """Return fresh size/counts and a fingerprint only when fully cached.
 

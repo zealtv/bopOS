@@ -224,7 +224,8 @@ def main():
                 page.goto(base_url)
                 page.wait_for_selector("#ws-status.online")
                 page.wait_for_function(
-                    "() => Object.keys(installation.devices||{}).length === 3")
+                    "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                    arg=[UID_A, UID_B, UID_C])
 
                 page.click("#tab-button-devices")
                 page.wait_for_selector("#tab-devices:not([hidden])")

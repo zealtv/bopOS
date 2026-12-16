@@ -6,6 +6,7 @@ let focusedGroup = null;
 let visibleGroups = [null, null, null, null];
 let groupMemberFilter = "";
 let seatRosterFilter = "";
+let deviceNameFilter = "";
 let seatSidebarMode = "seats";
 let groupMessage = "";
 let muted = false;
@@ -213,7 +214,11 @@ function render() {
   const seats = Object.values(installation.seats || {}).sort((a, b) => a.id - b.id);
   const bound = new Set(seats.map((s) => s.bound).filter(Boolean));
   const physical = sortDevices(devices.filter((d) => !d.virtual), seats);
+  const nameFilter = $("#device-name-filter");
+  if (nameFilter.value !== deviceNameFilter) nameFilter.value = deviceNameFilter;
+  nameFilter.oninput = () => { deviceNameFilter = nameFilter.value; render(); };
   const visible = physical.filter((device) => {
+    if (!deviceMatchesFilter(device, seats.find(s => s.bound === device.uid), deviceNameFilter)) return false;
     if (deviceFilter === "online" || deviceFilter === "offline") return !!device.online === (deviceFilter === "online");
     if (deviceFilter === "bound" || deviceFilter === "unbound") return bound.has(device.uid) === (deviceFilter === "bound");
     return true;
@@ -301,6 +306,7 @@ function render() {
   renderEditor();
   renderPatchesTab();
   renderAssets();
+  renderAssetSend();
   renderGroups();
   renderGroupMap();
   Spatial.render(installation, selectedSeat, selectSeat, ws, groupView());

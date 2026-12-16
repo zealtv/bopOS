@@ -387,6 +387,31 @@ class FleetTests(unittest.IsolatedAsyncioTestCase):
         dash.state.select_site("venue")
         self.assertEqual(dash.state.data["wifi"], {"networks": []})
 
+    async def test_a_report_after_a_timed_out_push_replaces_the_timeout_receipt(self):
+        # Field report, 2026-12-09: boxes whose reports listed exactly the
+        # dashboard's networks still read "error" from an earlier push's timeout.
+        dash = self.dashboard; device = dash.state.devices["node-a"]
+        dash.state.data["wifi"] = wifi.metadata(request())
+        dash.osc.set_wifi_config("node-a", request())
+        dash.osc._expire_wifi_apply("node-a")
+        # A real timeout with no report since still reads as an error.
+        self.assertEqual(dash.wifi_sync(device), "error")
+        self.report(observed())
+        self.assertEqual(dash.wifi_sync(device), "in sync")
+        self.assertEqual((await dash.public_device(device))["wifi_sync"], "in sync")
+        # A later report that differs reads as differing, not as the old error.
+        dash.osc.set_wifi_config("node-a", request())
+        dash.osc._expire_wifi_apply("node-a")
+        differing = observed()
+        differing["networks"][0]["enabled"] = not differing["networks"][0]["enabled"]
+        self.report(differing)
+        self.assertEqual(dash.wifi_sync(device), "differs")
+        # A report without Wi-Fi settles nothing about the timed-out push.
+        dash.osc.set_wifi_config("node-a", request())
+        dash.osc._expire_wifi_apply("node-a")
+        dash.osc.handle("/os/report", [json.dumps({"uid": "node-a"})], "192.0.2.1")
+        self.assertEqual(dash.wifi_sync(device), "error")
+
     def live_adoption(self):
         """Node-a is on an Imager profile; push a list that adopts that network."""
         dash = self.dashboard; device = dash.state.devices["node-a"]

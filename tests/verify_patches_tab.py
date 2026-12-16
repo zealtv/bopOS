@@ -166,7 +166,8 @@ def main():
                 page.goto(base_url)
                 page.wait_for_selector("#ws-status.online", state="attached")
                 page.wait_for_function(
-                    "() => Object.keys(installation.devices||{}).length === 2")
+                    "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                    arg=[UID_A, UID_B])
                 page.click("#tab-button-patches")
                 page.wait_for_function(
                     "() => document.querySelectorAll('#patch-list .patch-item').length === 2")

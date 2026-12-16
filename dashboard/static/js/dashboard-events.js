@@ -68,6 +68,10 @@ ws.on("distribution", (data) => {
   distribution = data || { assets: [], patches: [] };
   render();
 });
+ws.on("asset_queue", (data) => {
+  assetQueue = data || { jobs: [], running: false, finished: false, concurrency: 1 };
+  renderAssetSend();
+});
 ws.on("manifest_saved", (data) => {
   const patch = data?.patch || editorPatchChoice;
   const declarations = data?.declarations || data?.params || [];

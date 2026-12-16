@@ -79,7 +79,21 @@ def file_matches(path, item):
         return False
 
 
-def plan_file(path, item):
+def plan_file(path, item, cached=False):
+    """`skip` when the file already holds the item's bytes, else `download`.
+
+    With `cached`, a stored digest whose stat signature still matches the
+    file stands in for reading it again (identity's hash cache, which the
+    inventory fingerprint already trusts). A miss hashes the file in full.
+    """
+    if cached:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            return "download"
+        digest = identity.cached_digest(path)
+        if digest is not None:
+            return "skip" if size == item["size"] and digest == item["sha256"] else "download"
     return "skip" if file_matches(path, item) else "download"
 
 
@@ -134,6 +148,9 @@ def _download(url, target, item):
                 append = offset > 0 and getattr(response, "status", response.getcode()) == 206
                 with open(part, "ab" if append else "wb") as output:
                     shutil.copyfileobj(response, output, 1024 * 1024)
+                    # on disk before its digest can be stored and trusted
+                    output.flush()
+                    os.fsync(output.fileno())
             if file_matches(part, item):
                 os.replace(part, target)
                 return True
@@ -142,22 +159,36 @@ def _download(url, target, item):
     return False
 
 
+def _seed(cache_root, destination, files):
+    """Store verified digests; a failed cache save never changes the outcome."""
+    try:
+        identity.seed_hashes(cache_root, destination, files)
+    except OSError:
+        pass
+
+
 def _http_fetch(uri, destination, cache_root=None):
     with urllib.request.urlopen(uri, timeout=30) as response:
         files = parse_manifest(response.read())
     os.makedirs(destination, exist_ok=True)
+    verified = []
     for item in files:
         target = os.path.join(destination, item["path"])
-        if plan_file(target, item) == "skip":
+        if plan_file(target, item, cached=cache_root is not None) == "skip":
+            verified.append(item)
             continue
         os.makedirs(os.path.dirname(target), exist_ok=True)
         url_path = item["path"].replace(os.sep, "/")
         quoted_path = urllib.parse.quote(url_path, safe="/")
         if not _download(urllib.parse.urljoin(uri, quoted_path), target, item):
+            # keep what this attempt verified, so a retry needn't re-read it
+            if cache_root is not None and verified:
+                _seed(cache_root, destination, verified)
             return False, "failed to fetch {}".format(url_path)
+        verified.append(item)
     _prune(destination, [item["path"] for item in files])
     if cache_root is not None:
-        identity.seed_hashes(cache_root, destination, files)
+        _seed(cache_root, destination, files)
     return True, "fetched {} files".format(len(files))
 
 
@@ -172,7 +203,7 @@ def _file_fetch(uri, destination, cache_root=None):
     os.makedirs(destination, exist_ok=True)
     for item in files:
         target = os.path.join(destination, item["path"])
-        if plan_file(target, item) == "skip":
+        if plan_file(target, item, cached=cache_root is not None) == "skip":
             continue
         os.makedirs(os.path.dirname(target), exist_ok=True)
         part = target + ".part"
@@ -182,7 +213,7 @@ def _file_fetch(uri, destination, cache_root=None):
         os.replace(part, target)
     _prune(destination, [item["path"] for item in files])
     if cache_root is not None:
-        identity.seed_hashes(cache_root, destination, files)
+        _seed(cache_root, destination, files)
     return True, "synced {} files".format(len(files))
 
 

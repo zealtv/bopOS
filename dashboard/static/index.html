@@ -28,6 +28,7 @@
     <link rel="stylesheet" href="/css/tip.css" />
     <link rel="stylesheet" href="/css/seats-map.css" />
     <link rel="stylesheet" href="/css/manifest-editor.css" />
+    <link rel="stylesheet" href="/css/asset-send.css" />
     <script src="/js/fold.js"></script>
     <script src="/js/tip.js"></script>
     <script src="/js/device-io.js"></script>
@@ -255,6 +256,9 @@
             ></div
             ></div
           >
+          <label class="device-name-filter">Find device
+            <input id="device-name-filter" type="search" placeholder="Alias, hostname or Seat number" />
+          </label>
           <div id="device-roster" class="device-roster-list"></div>
           <!-- Icon buttons for the three recoverable fleet actions; the one that
              takes the fleet down keeps its words (03-chrome-reclamation: "do
@@ -450,6 +454,23 @@
           <!-- The device domain of the shared target picker: one device, no All,
              ineligible devices present but disabled with their reason. -->
           <div id="asset-target-host"></div>
+        </section>
+        <section id="asset-send-panel" aria-labelledby="asset-send-title">
+          <div class="section-head">
+            <h3 id="asset-send-title">Sending</h3>
+            <label class="asset-send-concurrency"
+              >Devices at once
+              <select id="asset-send-concurrency" aria-label="Devices at once">
+                <option value="1">1</option><option value="2">2</option><option value="3">3</option
+                ><option value="4">4</option>
+              </select></label
+            >
+          </div>
+          <p id="asset-send-note" class="dim"></p>
+          <div id="asset-send-overall" class="asset-bar" role="progressbar" aria-label="Devices finished"
+            aria-valuemin="0" aria-valuemax="100" hidden><span></span></div>
+          <div id="asset-send-actions" class="asset-send-actions"></div>
+          <div id="asset-send-jobs" class="asset-send-jobs"></div>
         </section>
         <section id="asset-catalog-panel" aria-labelledby="asset-catalog-title">
           <!-- The refresh control lives in the head of the card it refreshes, the

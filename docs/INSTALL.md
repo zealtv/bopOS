@@ -272,6 +272,18 @@ Reboot the device. On the dashboard machine (see
 ~/.venvs/bopos/bin/python dashboard/server.py --host 0.0.0.0
 ```
 
+Open the dashboard at this machine's LAN address (`./run.sh` prints it), or at
+`localhost` on the dashboard machine itself. `--host 0.0.0.0` is what the server
+*binds* to, not an address to browse to.
+
+Boxes fetch patches **and assets** from the address you open, so open one they
+can reach: not `0.0.0.0` (a box reads it as itself), not a `.local` name, and not
+another interface's address (Wi-Fi beside a wired port, a VPN), which boxes may
+not reach and which may carry big asset sends over the wrong interface.
+`localhost` works because the dashboard then picks, for each box, this machine's
+address that routes to it. With several LAN addresses, `./run.sh` lists them all;
+pick the one on the network your boxes share.
+
 The new node appears in the **Devices** tab within seconds, unassigned and
 announcing itself quickly. Use **Identify** to make the physical box reveal
 itself, bind it to a Seat, and drag its elements into place on the **Seats**

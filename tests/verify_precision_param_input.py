@@ -208,7 +208,8 @@ def phase_a(temp, uids):
             page.goto(base_url + "/facilitator")
             page.wait_for_selector('.live-card[data-live-scope="all"]')
             page.wait_for_function(
-                "() => Object.keys(installation.devices||{}).length === 2")
+                "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                arg=uids)
             page.wait_for_function(
                 "() => (installation.devices['02:53:49:4d:00:01']||{}).engine_alive !== 0")
 
@@ -325,7 +326,8 @@ def phase_b(temp, uids):
             page.on("dialog", lambda dialog: dialog.accept())
             page.goto(base_url)
             page.wait_for_function(
-                "() => Object.keys(installation.devices||{}).length === 2")
+                "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                arg=uids)
 
             check("PrecisionField helper is loaded on the dashboard page",
                   page.evaluate("() => typeof window.PrecisionField?.attach === 'function'"))

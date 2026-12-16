@@ -46,6 +46,7 @@ def dashboard():
         clients=set(), wifi_confirmations={}, public_state=value, catalog=value,
         osc=SimpleNamespace(send_audition_listener=lambda: None,
                             observed_points=ObservedPoints()),
+        asset_queue=SimpleNamespace(snapshot=lambda: {}),
         show={}, show_warnings=lambda: [], show_engine=SimpleNamespace(snapshot=lambda: {}),
         state=SimpleNamespace(devices={}),
         editor_input=SimpleNamespace(release=released.append, owner=None))

@@ -99,8 +99,8 @@ the fifth simulated node here — wait in this list until bound to a Seat.
 changes while the fleet keeps playing, and edit patch manifests — parameters,
 cues, capabilities — right in the browser.
 
-**Assets** delivers big media (sample packs, textures) to one device at a
-time and shows exactly what each box has installed. **Show** is the
+**Assets** delivers big media (sample packs, textures) to every device or to
+one, a few at a time, and shows exactly what each box has installed. **Show** is the
 performance-control surface: author steps of OSC messages with durations
 and follow actions, play them against the fleet, and watch the outgoing
 and incoming OSC consoles. **OSC** lists the addresses the dashboard's own

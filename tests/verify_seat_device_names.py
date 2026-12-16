@@ -140,7 +140,7 @@ def main():
                     check("labels name each bound Seat's device once, unbound Seats get none",
                           sorted(labels(page)) == [["0", "Dora Vale"], ["1", "Abel Fern"], ["3", "Cleo Moss"]], repr(labels(page)))
                     check("the Seat list rows name their devices",
-                          list_names(page) == ["Dora Vale", "Abel Fern"], repr(list_names(page)))
+                          list_names(page) == ["Dora Vale", "Abel Fern", "Cleo Moss"], repr(list_names(page)))
                     page.wait_for_timeout(2500)  # several heartbeat re-renders
                     check("labels survive heartbeat re-renders",
                           sorted(labels(page)) == [["0", "Dora Vale"], ["1", "Abel Fern"], ["3", "Cleo Moss"]], repr(labels(page)))

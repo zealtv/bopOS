@@ -3,18 +3,42 @@
 # run.sh — start the bopOS dashboard on this laptop.
 #
 # Runs dashboard/server.py from the ~/.venvs/bopos virtualenv, bound to all
-# interfaces (--host 0.0.0.0) so real nodes on the venue LAN can reach it. This
+# interfaces (--host 0.0.0.0) so real nodes on your LAN can reach it. This
 # is the one command a composer needs after ./install-dashboard.sh; open the printed URL.
 # Press Ctrl-C to stop.
 #
-# Open the printed LAN address, not 0.0.0.0 — nodes are told to fetch patches
-# from whichever address you browse to, and 0.0.0.0 means "this node" to them.
+# Open the printed LAN address (or localhost on this machine), not 0.0.0.0 —
+# boxes fetch patches and assets from whichever address you browse to, and
+# 0.0.0.0 means "this node" to them.
 #
 # Any extra arguments are passed straight through to server.py, e.g.
 #   ./run.sh --port 9000          (see dashboard/README.md for all flags)
 #
 # Override the venv location with BOPOS_VENV=/some/path ./run.sh
 set -euo pipefail
+
+# print_banner PORT ADDRESSES — the start-up text. ADDRESSES is the LAN
+# addresses to offer, one per line (empty for none). Kept in a function so a
+# test can run it with a faked address list.
+print_banner() {
+    local port="$1" addresses="$2" count
+    count="$(printf '%s\n' "$addresses" | grep -c . || true)"
+
+    if [ "$count" -eq 1 ]; then
+        echo "==> Dashboard: open http://$addresses:$port/ (or http://localhost:$port/ on this machine)"
+    elif [ "$count" -gt 1 ]; then
+        echo "==> Dashboard: open the address on your boxes' network (or http://localhost:$port/ on this machine)"
+        printf '%s\n' "$addresses" | sed "s|^|      http://|;s|\$|:$port/|"
+    else
+        echo "==> Dashboard: open http://localhost:$port/ (no LAN address found: boxes can't reach it)"
+    fi
+    echo "    Ctrl-C to quit."
+}
+
+# Sourced (by a test), not run: stop after defining the functions.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+    return 0
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 VENV="${BOPOS_VENV:-$HOME/.venvs/bopos}"
@@ -30,7 +54,7 @@ if [ ! -x "$PYTHON" ]; then
 fi
 
 # The address the operator opens is the address nodes are told to fetch patches
-# from, so print one a node can actually reach. --port is honoured; 0.0.0.0 is
+# and assets from, so print one a node can actually reach. --port is honoured; 0.0.0.0 is
 # never printed (a node resolves it as itself — incident 2026-08-17).
 PORT=5580
 prev=""
@@ -56,21 +80,6 @@ ALL="$(lan_addresses || true)"
 PRIVATE="$(printf '%s\n' "$ALL" | grep -E '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)' || true)"
 OTHER="$(printf '%s\n' "$ALL" | grep -Ev '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)' | grep . || true)"
 ADDRESSES="$(printf '%s\n%s\n' "$PRIVATE" "$OTHER" | grep . || true)"
-COUNT="$(printf '%s\n' "$ADDRESSES" | grep -c . || true)"
-
-if [ "$COUNT" -eq 1 ]; then
-    echo "==> Dashboard on http://$ADDRESSES:$PORT/  ·  Ctrl-C to stop"
-elif [ "$COUNT" -gt 1 ]; then
-    # Several plausible interfaces — say so rather than pick one confidently.
-    echo "==> Dashboard starting  ·  Ctrl-C to stop"
-    echo "    Open the address on your venue LAN — nodes fetch patches from whichever you use:"
-    printf '%s\n' "$ADDRESSES" | sed "s|^|      http://|;s|$|:$PORT/|"
-else
-    echo "==> Dashboard on http://localhost:$PORT/  ·  Ctrl-C to stop"
-    echo "    No LAN address found; real nodes need one — see --public-url in dashboard/README.md."
-fi
-if [ "$COUNT" -gt 0 ]; then
-    echo "    http://localhost:$PORT/ works too. Do not open http://0.0.0.0:$PORT/."
-fi
+print_banner "$PORT" "$ADDRESSES"
 
 exec "$PYTHON" "$SCRIPT_DIR/dashboard/server.py" --host 0.0.0.0 "$@"

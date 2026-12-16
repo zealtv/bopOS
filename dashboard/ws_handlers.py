@@ -514,8 +514,9 @@ class WSHandlers:
     async def _ws_send_distribution(self, kind, data, ws):
         uid = data.get("uid")
         physical_target = (
-            uid in self.state.devices
-            and not self.state.devices[uid].get("virtual"))
+            (uid in self.state.devices
+             and not self.state.devices[uid].get("virtual"))
+            or (uid == "all" and data.get("kind") == "asset"))
         if (self.state.data["simulation"].get("active")
                 and not physical_target):
             if ws is not None:
@@ -527,9 +528,10 @@ class WSHandlers:
         await self.broadcast("distribution", catalog)
         item_kind = str(data.get("kind", ""))
         name = str(data.get("name", ""))
-        if item_kind == "asset" and not self.single_asset_target(uid):
-            await self.ws_error(
-                ws, "Assets require one online, assigned physical device target.")
+        if item_kind == "asset":
+            # One path for every asset send: the queue decides when each
+            # device's turn comes and re-checks it then.
+            await self.send_asset(uid, name, data, catalog, ws)
             return
         requested = [item for group in catalog.values() for item in group
                      if item["kind"] == item_kind and item["name"] == name
@@ -556,6 +558,40 @@ class WSHandlers:
                 encoded_name = urllib.parse.quote(item["name"], safe="")
                 uri = f"{base_urls[device_uid]}/{path}/{encoded_name}/.manifest.json"
                 self.osc.fetch(device_uid, uri, slot, item["fingerprint"])
+
+    @ws_handler('set_asset_send_concurrency')
+    async def _ws_set_asset_send_concurrency(self, kind, data, ws):
+        raw = data.get("value")
+        if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= 4:
+            await self.ws_error(ws, "Devices at once must be a whole number from 1 to 4.")
+            return
+        self.state.data["asset_send_concurrency"] = raw
+        self.state.save_debounced()
+        await self.broadcast("state")
+        self.asset_queue.nudge()
+        await self.broadcast("asset_queue", self.asset_queue.snapshot())
+
+    @ws_handler('cancel_asset_queue')
+    async def _ws_cancel_asset_queue(self, kind, data, ws):
+        self.asset_queue.cancel_remaining()
+
+    @ws_handler('retry_asset_job')
+    async def _ws_retry_asset_job(self, kind, data, ws):
+        job = next((j for j in self.asset_queue.jobs if j["id"] == data.get("id")), None)
+        if job is None or job["state"] != "failed":
+            await self.ws_error(ws, "That job isn't a failed send.")
+            return
+        try:
+            base_url = self.public_url(ws, job["uid"])
+        except ValueError as error:
+            await self.ws_error(ws, str(error))
+            return
+        self.asset_queue.retry(job["id"], base_url)
+
+    @ws_handler('dismiss_asset_queue')
+    async def _ws_dismiss_asset_queue(self, kind, data, ws):
+        if not self.asset_queue.dismiss():
+            await self.ws_error(ws, "The queue is still sending; cancel the rest first.")
 
     @ws_handler('drop_distribution',
                 supervisor="dispatch", performance=patch_distribution)
@@ -916,19 +952,36 @@ class WSHandlers:
     async def _ws_unbind_seat(self, kind, data, ws):
         seat = self.state.seats.get(str(data.get("id")))
         if seat is not None:
-            if not await self.revoke_online(seat.get("bound"), ws, "unassign this Seat"):
-                return
-            previous = seat.get("bound")
+            await self.unassign_or_forget(seat, ws)
+
+    async def unassign_or_forget(self, seat, ws, forget_uid=None):
+        """One authoritative unassignment, optionally deleting the box as well."""
+        previous = seat.get("bound") if seat is not None else None
+        if not await self.revoke_online(previous, ws, "unassign this Seat"):
+            return
+        if seat is not None:
             seat["bound"] = None
-            try:
-                self.state.save()
-            except (OSError, TypeError, ValueError):
+        device = registry_entry = None
+        if forget_uid is not None:
+            registry_entry = self.state.remove_device_alias(forget_uid)
+            device = self.state.devices.pop(forget_uid, None)
+        try:
+            self.state.save()
+        except (OSError, TypeError, ValueError):
+            if seat is not None:
                 seat["bound"] = previous
+            if device is not None:
+                self.state.devices[forget_uid] = device
+            if registry_entry is not None:
+                self.state.device_registry[forget_uid] = registry_entry
+            if seat is not None:
                 self.replay_current_assignments()
-                await self.ws_error(ws, "Could not save the unassignment; no changes were made.")
-                return
+            message = "Could not forget the device" if forget_uid is not None else "Could not save the unassignment"
+            await self.ws_error(ws, message + "; no changes were made.")
+            return
+        if forget_uid is None:
             self.mark_offline_revoking(previous)
-            await self.broadcast("state")
+        await self.broadcast("state")
 
     @ws_handler('set_device_alias')
     async def _ws_set_device_alias(self, kind, data, ws):
@@ -951,26 +1004,11 @@ class WSHandlers:
                 supervisor="dispatch")
     async def _ws_forget_device(self, kind, data, ws):
         forget_uid = str(data.get("uid", ""))
-        device = self.state.devices.get(forget_uid)
         seat = next((item for item in self.state.seats.values()
                      if item.get("bound") == forget_uid), None)
-        if seat is not None:
-            await self.ws_error(
-                ws, f"Unassign {self.state.alias_for(forget_uid) or forget_uid} before forgetting it.")
-            return
-        registry_entry = self.state.remove_device_alias(forget_uid)
-        removed_device = self.state.devices.pop(forget_uid, None)
-        if removed_device is not None or registry_entry is not None:
-            try:
-                self.state.save()
-            except (OSError, TypeError, ValueError):
-                if removed_device is not None:
-                    self.state.devices[forget_uid] = device
-                if registry_entry is not None:
-                    self.state.device_registry[forget_uid] = registry_entry
-                await self.ws_error(ws, "Could not forget the device; no changes were made.")
-                return
-            await self.broadcast("state")
+        if (seat is not None or forget_uid in self.state.devices
+                or forget_uid in self.state.device_registry):
+            await self.unassign_or_forget(seat, ws, forget_uid)
 
     @ws_handler('forget_offline_unbound',
                 supervisor="dispatch")

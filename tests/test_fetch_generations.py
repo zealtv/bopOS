@@ -54,6 +54,11 @@ class FetchGenerationTests(unittest.IsolatedAsyncioTestCase):
             "192.0.2.255",
         )
         self.bridge.send_physical = mock.Mock()
+        self.bridge._send_to = mock.Mock(return_value=True)
+
+    def fetch_sends(self):
+        """Fetch datagrams sent, broadcast or to the device's own address."""
+        return self.bridge.send_physical.call_count + self.bridge._send_to.call_count
 
     async def asyncTearDown(self):
         self.bridge.close()
@@ -633,13 +638,13 @@ class FetchGenerationTests(unittest.IsolatedAsyncioTestCase):
                 UID, SLOT, "old-fingerprint"))
             self.assertTrue(self.bridge.fetch(
                 UID, "http://host/new", SLOT, "new-fingerprint"))
-            self.assertEqual(self.bridge.send_physical.call_count, 2)
+            self.assertEqual(self.fetch_sends(), 2)
 
             # The first terminal after retry is ambiguous. It retires the old
             # tombstone and forces the new bytes to be requested again; it may
             # not certify the new fingerprint.
             self.bridge.handle("/os/fetched", [SLOT, "ok"], "192.0.2.4")
-            self.assertEqual(self.bridge.send_physical.call_count, 3)
+            self.assertEqual(self.fetch_sends(), 3)
             self.assertNotIn(SLOT, self.state.devices[UID]["distribution"])
             remaining = list(self.bridge.fetch_pending[SLOT])
             self.assertEqual(len(remaining), 1)
@@ -662,7 +667,7 @@ class FetchGenerationTests(unittest.IsolatedAsyncioTestCase):
                 UID, "http://host/new", SLOT, "new-fingerprint"))
             self.assertFalse(self.bridge.fetch_matches(
                 UID, SLOT, "new-fingerprint"))
-            self.assertEqual(self.bridge.send_physical.call_count, 1)
+            self.assertEqual(self.fetch_sends(), 1)
 
     async def test_live_generation_stranded_by_reboot_does_not_lock_out_retry(self):
         """The reported Finn Jet defect: an acknowledged fetch, then a reboot.
@@ -684,7 +689,7 @@ class FetchGenerationTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertFalse(self.bridge.fetch_matches(UID, SLOT, "fp"))
             self.assertTrue(self.bridge.fetch(UID, "http://host/bonks", SLOT, "fp"))
-            self.assertEqual(self.bridge.send_physical.call_count, 2)
+            self.assertEqual(self.fetch_sends(), 2)
 
     async def test_stalled_generation_is_superseded_without_an_offline_edge(self):
         """A lost terminal with no offline transition still has to recover."""
@@ -699,12 +704,46 @@ class FetchGenerationTests(unittest.IsolatedAsyncioTestCase):
             # generation still coalesces rather than erroring.
             self.assertFalse(self.bridge.fetch(UID, "http://host/bonks", SLOT, "fp"))
             self.assertTrue(self.bridge.fetch_matches(UID, SLOT, "fp"))
-            self.assertEqual(self.bridge.send_physical.call_count, 1)
+            self.assertEqual(self.fetch_sends(), 1)
 
             record["updated_at"] -= 121
             self.assertFalse(self.bridge.fetch_matches(UID, SLOT, "fp"))
             self.assertTrue(self.bridge.fetch(UID, "http://host/bonks", SLOT, "fp"))
-            self.assertEqual(self.bridge.send_physical.call_count, 2)
+            self.assertEqual(self.fetch_sends(), 2)
+
+    async def test_a_fetch_goes_to_the_devices_own_address_when_known(self):
+        device = self.state.devices[UID]
+        self.bridge.fetch(UID, "http://host/alpha", SLOT, "fp")
+        address, args, destination, route = self.bridge._send_to.call_args.args
+        self.assertEqual((address, args, destination, route),
+                         ("/4/os/fetch", ["http://host/alpha", SLOT], ("192.0.2.4", 16660), "physical"))
+        self.bridge.send_physical.assert_not_called()
+        for change in ({"ip": None}, {"virtual": True}):
+            with self.subTest(change=change):
+                self.bridge.fetch_pending.clear()
+                self.bridge.send_physical.reset_mock()
+                device.update({"ip": "192.0.2.4", "virtual": False}, **change)
+                self.bridge.fetch(UID, "http://host/alpha", SLOT, "fp")
+                self.bridge.send_physical.assert_called_once_with(
+                    "/4/os/fetch", ["http://host/alpha", SLOT])
+
+    async def test_an_unanswered_fetch_is_resent_until_the_node_answers(self):
+        with mock.patch.object(osc_bridge, "FETCH_RESEND_DELAYS", (0.01, 0.01, 0.01)):
+            self.bridge.fetch(UID, "http://host/alpha", SLOT, "fp")
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.fetch_sends(), 4)  # the send, then one per delay
+            record = self.bridge.fetch_pending[SLOT][0]
+            self.assertEqual((record["phase"], record["resends"]), ("sent", 3))
+            self.assertTrue(all(call.args[:3] == ("/4/os/fetch", ["http://host/alpha", SLOT],
+                                                  ("192.0.2.4", 16660))
+                                for call in self.bridge._send_to.call_args_list))
+
+            self.bridge.fetch_pending.clear()
+            self.bridge._send_to.reset_mock()
+            self.bridge.fetch(UID, "http://host/beta", "patch:beta", "fp2")
+            self.bridge.handle("/os/fetch-progress", ["patch:beta", "queued"], "192.0.2.4")
+            await asyncio.sleep(0.1)
+            self.assertEqual(self.fetch_sends(), 1)  # an answered fetch is never resent
 
     async def test_progress_refreshes_the_stall_clock(self):
         """A slow multi-file transfer must not be superseded while it reports."""
@@ -714,7 +753,7 @@ class FetchGenerationTests(unittest.IsolatedAsyncioTestCase):
             record["updated_at"] -= 121
             self.bridge.handle("/os/fetch-progress", [SLOT, "fetching"], "192.0.2.4")
             self.assertFalse(self.bridge.fetch(UID, "http://host/bonks", SLOT, "fp"))
-            self.assertEqual(self.bridge.send_physical.call_count, 1)
+            self.assertEqual(self.fetch_sends(), 1)
 
     async def test_stranded_generation_still_bars_misattribution(self):
         """Superseding must not weaken the invariant the first pass protected."""
@@ -728,11 +767,121 @@ class FetchGenerationTests(unittest.IsolatedAsyncioTestCase):
             # new bytes; it retires the tombstone and forces a re-send.
             self.bridge.handle("/os/fetched", [SLOT, "ok"], "192.0.2.4")
             self.assertNotIn(SLOT, self.state.devices[UID]["distribution"])
-            self.assertEqual(self.bridge.send_physical.call_count, 3)
+            self.assertEqual(self.fetch_sends(), 3)
 
             self.bridge.handle("/os/fetched", [SLOT, "ok"], "192.0.2.4")
             self.assertEqual(
                 self.state.devices[UID]["distribution"][SLOT], "new-fp")
+
+
+    async def _fleet_inventory_recovery(self, first_reply_stale=False, never_current=False,
+                                        external_pending=False):
+        dashboard = self._dashboard()
+        dashboard.fleet_generation = 7
+        dashboard.begin_patch_switch = mock.Mock(return_value=None)
+        # Restore the real one-outstanding request bookkeeping used in production.
+        self.bridge.request = osc_bridge.OSCBridge.request.__get__(self.bridge)
+        fingerprint = "a" * 64
+        other = "02:53:49:4d:00:02"
+        self.state.devices[other] = {
+            "uid": other, "online": True, "patches": [
+                {"name": "alpha", "manifest": True, "fingerprint": fingerprint}],
+        }
+        now = [100.0]
+        timers, queries = [], []
+
+        def later(delay, callback, *args):
+            handle = SimpleNamespace(cancel=mock.Mock())
+            timers.append((now[0] + delay, callback, args, handle))
+            return handle
+
+        def send(uid, address, *args):
+            if not address.endswith("/os/patches"):
+                return
+            self.assertEqual(uid, UID)
+            queries.append(now[0])
+            # A first stale reply must not trigger a query on the next tick.
+            if ((len(queries) == 1 and not first_reply_stale)
+                    or (external_pending and len(queries) == 2)):
+                return
+            stale = never_current or (first_reply_stale and len(queries) == 1)
+            fp = "b" * 64 if stale else fingerprint
+            self.bridge._handle_patches([json.dumps([
+                {"name": "alpha", "manifest": True, "fingerprint": fp}])],
+                self.state.devices[UID]["ip"])
+
+        async def sleep(delay):
+            now[0] = round(now[0] + delay, 3)
+            self.assertLess(now[0], 202 if never_current else 112,
+                            "fleet waited instead of asking again")
+            if never_current and now[0] >= 200:
+                dashboard.fleet_generation += 1
+            self.assertFalse(dashboard.begin_patch_switch.called,
+                             "ready box switched before the fleet converged")
+            if now[0] == 100.3:
+                self.bridge._handle_fetched([SLOT, "ok"], self.state.devices[UID]["ip"])
+            if external_pending and now[0] == 104.3:
+                self.bridge.request(UID, "patches")
+            for timer in list(timers):
+                due, callback, args, handle = timer
+                if due <= now[0]:
+                    timers.remove(timer)
+                    if not handle.cancel.called:
+                        callback(*args)
+
+        with mock.patch.object(server.time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(asyncio.get_running_loop(), "call_later", side_effect=later), \
+                mock.patch.object(server.asyncio, "sleep", side_effect=sleep), \
+                mock.patch.object(self.bridge, "send_for_uid", side_effect=send):
+            await dashboard.converge_fleet_patch(
+                "alpha", fingerprint, [UID, other],
+                {UID: "http://host", other: "http://host"}, 7)
+
+        elapsed = [round(query - 100.3, 3) for query in queries]
+        if never_current:
+            self.assertEqual(elapsed, [0, 5, 15, 35, 65, 95])
+            dashboard.begin_patch_switch.assert_not_called()
+            return
+        self.assertEqual(elapsed, [0, 4, 10] if external_pending else [0, 5])
+        self.assertLess(now[0] - 100, 11 if external_pending else 6)
+        self.assertEqual({call.args[0] for call in dashboard.begin_patch_switch.call_args_list},
+                         {UID, other})
+        self.assertEqual(list(self.bridge.pending["patches"]), [])
+
+    async def test_fleet_recovers_lost_post_fetch_inventory_before_deadline(self):
+        await self._fleet_inventory_recovery()
+
+    async def test_fleet_bounds_requeries_after_stale_inventory_replies(self):
+        await self._fleet_inventory_recovery(first_reply_stale=True)
+
+    async def test_fleet_backs_off_when_inventory_never_converges(self):
+        await self._fleet_inventory_recovery(first_reply_stale=True, never_current=True)
+
+    async def test_fleet_rearms_interval_when_another_query_is_pending(self):
+        await self._fleet_inventory_recovery(first_reply_stale=True, external_pending=True)
+
+    async def test_fleet_does_not_requery_inflight_or_failed_fetches(self):
+        for phase in (None, "sent", "queued", "fetching", "unanswered", "err", "timeout"):
+            with self.subTest(phase=phase):
+                dashboard = self._dashboard()
+                dashboard.fleet_generation = 7
+                dashboard.begin_patch_switch = mock.Mock()
+                self.state.devices[UID]["patches"] = []
+                self.state.devices[UID]["fetch"] = {SLOT: phase, "patch:other": "ok"}
+                dashboard.osc.fetch = mock.Mock(return_value=True)
+                now = [100.0]
+
+                async def sleep(delay):
+                    now[0] += delay
+                    if now[0] > 112:
+                        dashboard.fleet_generation += 1
+
+                with mock.patch.object(server.time, "monotonic", side_effect=lambda: now[0]), \
+                        mock.patch.object(server.asyncio, "sleep", side_effect=sleep):
+                    await dashboard.converge_fleet_patch(
+                        "alpha", "a" * 64, [UID], {UID: "http://host"}, 7)
+                dashboard.osc.request.assert_not_called()
+                dashboard.begin_patch_switch.assert_not_called()
 
 
 class FetchVisibilityTests(unittest.IsolatedAsyncioTestCase):

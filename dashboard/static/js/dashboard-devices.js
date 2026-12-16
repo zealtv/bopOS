@@ -1,3 +1,22 @@
+// Case-insensitive subsequence matching permits partial names and initials.
+function deviceMatchesFilter(d, seat, query) {
+  const needle = query.toLowerCase().replace(/\s+/g, "");
+  return [Identity.primary(d, installation), d.hostname || "", seat ? String(seat.id) : ""]
+    .some(value => {
+      let index = 0;
+      for (const char of String(value).toLowerCase()) if (char === needle[index]) index++;
+      return index === needle.length;
+    });
+}
+
+function forgetDevice(d) {
+  const seat = Object.values(installation.seats || {}).find(item => item.bound === d.uid);
+  const entry = installation.device_registry?.[d.uid] || {};
+  const loss = entry.source === "custom" ? " Its custom alias will be deleted." : "";
+  const unassign = seat ? ` This will unassign ${seat.name || `Seat ${seat.id}`} (Seat ${seat.id}), leaving it empty.` : "";
+  if (confirm(`Forget ${Identity.primary(d, installation)}?${unassign}${loss}`)) ws.send("forget_device", {uid: d.uid});
+}
+
 // Physical device roster, diagnostics, administration and live controls.
 function row(d, seat) {
   const status = d.online ? (Number(d.engine_alive) === 0 ? "crashed" : "online") : "offline";
@@ -66,7 +85,7 @@ function deviceRosterTip(d, seat, problems) {
     `Wi-Fi list: ${d.report?.wifi ? d.wifi_sync || "unreported" : "unreported"}.`,
     `${deviceEnabledPresentation(d).label}.`,
     `Fleet patch: ${PATCH_BADGE_LABELS[d.patch_badge || "unknown"] || d.patch_badge}.`,
-    `Last seen: ${d.last_seen ? ago(d.last_seen) : "unreported"}.`,
+    `Last seen: ${d.last_seen ? ago(d.last_seen) : "Not seen this session"}.`,
   ].join("\n");
 }
 
@@ -585,7 +604,7 @@ function renderDeviceDetail() {
       <div class="device-summary-facts">
         <span class="device-health ${health === "Healthy" ? "online" : health === "Offline" ? "offline" : ""}">${health === "Healthy" ? "" : "⚠ "}${health}</span>
         <span>Seat: ${seat ? `${esc(seat.name || `Seat ${seat.id}`)} · ID ${seat.id}` : "unbound"}</span>
-        ${rssiMarkup}<span class="dim">Last seen: ${d.last_seen ? ago(d.last_seen) : "—"}</span>
+        ${rssiMarkup}<span class="dim">Last seen: ${d.last_seen ? ago(d.last_seen) : "Not seen this session"}</span>
       </div>${devicePatchSummary(d, states.patch)}
       ${deviceActionsMarkup(d, seat)}</section>`,
     fold("identity", "Identity", `<section>${deviceAliasMarkup({displayAlias, d, hostnamePending, hostnameCurrent, hostnameActionLabel})}${deviceFactsMarkup({d})}</section>`),
@@ -703,10 +722,7 @@ function bindDeviceDetailControls(d) {
   bindDeviceControl(d);
   const forget = $("#device-forget");
   if (forget)
-    forget.onclick = () => {
-      const loss = registryEntry.source === "custom" ? " Its custom alias will be deleted." : "";
-      if (confirm(`Forget ${alias}?${loss}`)) ws.send("forget_device", { uid: d.uid });
-    };
+    forget.onclick = () => forgetDevice(d);
   $("#refresh-report").onclick = () => ws.send("request_report", { uid: d.uid });
   const openAssets = $("#device-open-assets");
   if (openAssets)
@@ -881,7 +897,7 @@ function deviceFactsMarkup({ d }) {
     `<dt>Version</dt>`,
     `<dd data-device-fact="version">${nodeVersionMarkup(d.report, d.version)}</dd>`,
     `<dt>Engine</dt>`,
-    `<dd>${d.engine_alive ? "alive" : "stopped"}</dd>`,
+    `<dd>${d.engine_alive == null ? "unreported" : d.engine_alive ? "alive" : "stopped"}</dd>`,
     `<dt>Wi-Fi network</dt>`,
     `<dd data-device-fact="wifi-network">${esc(d.report?.wifi?.active || "—")}</dd>`,
     `<dt>Wi-Fi list</dt>`,
@@ -910,8 +926,8 @@ function deviceActionsMarkup(d, seat) {
     <button class="btn-primary" data-identify ${Tip.attrs("Flash this device's light.", {control: true})} ${d.online ? "" : "disabled"}>Identify</button>
     ${["reboot", "restart-engine", "updatebopos"].map(v => `<button data-action="${v}" ${d.online ? "" : "disabled"}>${actionLabel(v)}</button>`).join("")}
     </div><div class="btn-row device-danger-actions">
+      <button class="btn-danger" id="device-forget">Forget</button>
       <button class="btn-danger" data-action="shutdown" ${d.online ? "" : "disabled"}>${actionLabel("shutdown")}</button>
-      ${seat ? "" : '<button class="btn-danger" id="device-forget">Forget</button>'}
     </div></div>`;
 }
 

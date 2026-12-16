@@ -165,7 +165,8 @@ def main():
                 page.goto(base_url)
                 page.wait_for_selector("#ws-status.online", state="attached")
                 page.wait_for_function(
-                    "() => Object.keys(installation.devices||{}).length === 2")
+                    "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                    arg=[UID_ONLINE, UID_OFFLINE])
                 # Both nodes have been seen; now only one comes back, so the
                 # other goes offline when the dashboard's 30 s sweep catches up.
                 stop(fleet)

@@ -6,6 +6,7 @@ import asyncio
 import errno
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -298,7 +299,47 @@ class RunScriptUrlBannerTests(unittest.TestCase):
         # The printed URL is resolved, never the bound wildcard address.
         self.assertNotIn('echo "==> Dashboard on http://0.0.0.0', script)
         self.assertIn("lan_addresses()", script)
-        self.assertIn("Do not open http://0.0.0.0:$PORT/", script)
+
+    def _banner(self, addresses, port="5580"):
+        # Source run.sh (it stops after defining functions) and print the
+        # banner for a faked address list, so no dashboard starts.
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1"; print_banner "$2" "$3"', "_",
+             str(REPO / "run.sh"), port, addresses],
+            capture_output=True, text=True, check=True)
+        return result.stdout
+
+    def test_banner_says_what_to_open_and_how_to_quit(self):
+        one = self._banner("192.168.1.20")
+        several = self._banner("192.168.1.20\n10.0.0.7")
+        none = self._banner("")
+        for text in (one, several, none):
+            self.assertIn("Ctrl-C to quit", text)
+            self.assertNotIn("0.0.0.0", text)
+            self.assertLessEqual(len(text.splitlines()), 4, text)
+        self.assertIn("open http://192.168.1.20:5580/ (or http://localhost:5580/ on this machine)", one)
+        self.assertIn("      http://192.168.1.20:5580/\n      http://10.0.0.7:5580/\n", several)
+        self.assertIn("open http://localhost:5580/", none)
+        self.assertIn("no LAN address", none)
+
+    def test_banner_follows_the_port(self):
+        self.assertIn("http://10.1.1.2:9000/", self._banner("10.1.1.2", "9000"))
+
+    def test_uvicorn_running_line_names_no_address(self):
+        import logging
+        from server import quiet_running_line
+        record = logging.LogRecord(
+            "uvicorn.error", logging.INFO, __file__, 1,
+            "Uvicorn running on %s://%s:%d (Press CTRL+C to quit)",
+            ("http", "0.0.0.0", 5580), None)
+        record.color_message = "Uvicorn running on bold (Press CTRL+C to quit)"
+        self.assertTrue(quiet_running_line(record))
+        self.assertEqual(record.getMessage(), "Uvicorn running")
+        self.assertNotIn("color_message", record.__dict__)
+        other = logging.LogRecord("uvicorn.error", logging.INFO, __file__, 1,
+                                  "Started server process [%d]", (1,), None)
+        quiet_running_line(other)
+        self.assertEqual(other.getMessage(), "Started server process [1]")
 
     def test_run_script_and_server_share_the_dedicated_default_port(self):
         # 8080 was intercepted locally on a Mac with web content filtering (67/30).

@@ -17,7 +17,7 @@ import threading
 import time
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -29,8 +29,10 @@ import points
 import live_params
 import show_model
 from show_engine import ShowEngine
-from osc_bridge import FETCH_TIMEOUT_SECONDS, OSCBridge, source_for_peer
+from osc_bridge import FETCH_TIMEOUT_SECONDS, REQUEST_TIMEOUT_SECONDS, OSCBridge, source_for_peer
 from monitor_transport import MonitorTransport
+from served_bytes import ServedBytes
+from asset_queue import AssetQueue, clean_concurrency
 from editor_input import EditorInput
 from osc_input import OSCInput
 from oscquery_server import OSCQueryServer
@@ -74,7 +76,7 @@ def supervisor_cause(lines):
         if stripped:
             return stripped[:SUPERVISOR_CAUSE_CHARS]
     return ""
-from state import (InstallationState, SCHEMA as STORAGE_SCHEMA,
+from state import (InstallationState, SCHEMA as STORAGE_SCHEMA, resolve_data_paths,
                    observed_active_patch, patch_badge,
                    fresh_patch_list, reconcile_patch_switch_success)
 from python import identity
@@ -110,7 +112,39 @@ def host_checkout_identity(repo_dir=REPO_DIR):
 
 
 class DistributionStaticFiles(StaticFiles):
-    """Serve manifest-listed content without exposing source-control internals."""
+    """Serve manifest-listed content without exposing source-control internals.
+
+    With `served`, counts the body bytes it actually sends (a Range reply
+    counts only its slice) under the client's IP. Refusals count nothing.
+    """
+    def __init__(self, *args, served=None, asset_gate=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.served = served
+        self.asset_gate = asset_gate
+
+    async def __call__(self, scope, receive, send):
+        client = scope.get("client")
+        if self.served is None or scope["type"] != "http" or not client:
+            return await super().__call__(scope, receive, send)
+        ip, ok = client[0], False
+
+        async def counting_send(message):
+            nonlocal ok
+            if message["type"] == "http.response.start":
+                ok = 200 <= message["status"] < 300
+            await send(message)
+            if message["type"] == "http.response.body" and ok:
+                self.served.add(ip, len(message.get("body", b"")))
+
+        if self.asset_gate:
+            if not self.served.allowed(ip):
+                return await PlainTextResponse("Transfer retired", status_code=409)(
+                    scope, receive, send)
+            serve = super().__call__
+            return await self.served.transfer(
+                ip, lambda: serve(scope, receive, counting_send))
+        await super().__call__(scope, receive, counting_send)
+
     async def get_response(self, path, scope):
         parts = path.replace("\\", "/").split("/")
         if any(part.startswith(".") or part.endswith(".part") for part in parts):
@@ -176,9 +210,11 @@ def distribution_catalog(assets_dir, patches_dir):
 class Dashboard(WSHandlers):
     def __init__(self, args):
         self.args = args
-        self.state = InstallationState(args.data_dir, args.devices_file)
+        self.state = InstallationState(args.data_dir, args.devices_file,
+                                       projects_dir=getattr(args, "projects_dir", None))
         self.wifi_secrets = WifiSecrets(self.state.data_dir)
         self.wifi_confirmations = {}
+        self.served_bytes = ServedBytes()
         self.clients = set()
         self.osc = OSCBridge(self.state, self.queue_broadcast, args.listen_port,
                              args.send_port, args.osc_target,
@@ -196,6 +232,11 @@ class Dashboard(WSHandlers):
         self.osc.switch_acknowledged = self.switch_acknowledged
         self.monitor_transport = MonitorTransport(self)
         self.osc.tap = self.monitor_transport.tap
+        self.asset_queue = AssetQueue(
+            self.state, self.osc, self.served_bytes,
+            lambda snapshot: self.broadcast("asset_queue", snapshot),
+            self.asset_ineligibility,
+            lambda: self.state.data.get("asset_send_concurrency"))
         self.tasks = set()
         self.sim_process = None
         self.supervisor_lock = asyncio.Lock()
@@ -257,6 +298,7 @@ class Dashboard(WSHandlers):
         await self.start_oscquery()
         self.osc.send_audition_listener()
         self.spawn(self.offline_sweep())
+        self.spawn(self.asset_queue.run())
 
     async def start_oscquery(self):
         """A port that can't be bound costs the description, never the dashboard."""
@@ -389,6 +431,7 @@ class Dashboard(WSHandlers):
         self.clients.add(ws)
         await ws.send_json({"type": "state", "data": await self.public_state()})
         await ws.send_json({"type": "distribution", "data": await self.catalog()})
+        await ws.send_json({"type": "asset_queue", "data": self.asset_queue.snapshot()})
         # A browser reconnect is another full-state convergence edge. Replaying
         # the private listener is idempotent in the audition relay.
         self.osc.send_audition_listener()
@@ -637,11 +680,53 @@ class Dashboard(WSHandlers):
         return ([uid] if uid in self.state.devices and self.selector(uid) is not None
                 and self.state.devices[uid].get("online") else [])
 
-    def single_asset_target(self, uid):
-        """Assets 11b permits exactly one assigned online physical node."""
+    def asset_ineligibility(self, uid):
+        """Why an asset can't be sent to this device now, or None."""
         device = self.state.devices.get(uid)
-        return bool(device and device.get("online") and not device.get("virtual")
-                    and self.selector(uid) is not None)
+        if device is None:
+            return "unknown device"
+        if device.get("virtual"):
+            return "simulation"
+        if not device.get("online"):
+            return "offline"
+        if self.selector(uid) is None:
+            return "unassigned"
+        return None
+
+    def single_asset_target(self, uid):
+        """Remove still targets exactly one assigned online physical node."""
+        return uid in self.state.devices and self.asset_ineligibility(uid) is None
+
+    async def send_asset(self, uid, name, data, catalog, ws):
+        """Queue an asset slot for one device or, with uid "all", every eligible one."""
+        item = next((entry for entry in catalog["assets"] if entry["name"] == name), None)
+        if item is None:
+            return await self.ws_error(ws, f"Asset slot {name!r} is not in the host catalog.")
+        if uid == "all":
+            targets = [device_uid for device_uid in self.state.devices
+                       if self.asset_ineligibility(device_uid) is None]
+        elif self.single_asset_target(uid):
+            targets = [uid]
+        else:
+            return await self.ws_error(
+                ws, "Assets require one online, assigned physical device target.")
+        if not targets:
+            return await self.ws_error(ws, "No online, assigned physical devices to send to.")
+        # The running patch may be using this slot's files: say so once, for
+        # the devices that would actually be written to.
+        affected = [device_uid for device_uid in targets
+                    if name in (self.state.devices[device_uid].get("active_asset_slots") or ())
+                    and self.asset_queue.would_send(device_uid, name, item["fingerprint"])]
+        if affected and data.get("confirmed_active") is not True:
+            names = ", ".join(self.state.devices[u].get("hostname") or u for u in affected)
+            return await self.ws_error(
+                ws, f"Asset slot {name!r} is declared by the active patch on {names}. "
+                    "Sending it needs stop/restart confirmation.")
+        try:
+            base_urls = {device_uid: self.public_url(ws, device_uid) for device_uid in targets}
+        except ValueError as error:
+            return await self.ws_error(ws, str(error))
+        self.asset_queue.enqueue(targets, item, base_urls)
 
     def device_patch(self, uid, name):
         for patch in self.state.devices.get(uid, {}).get("patches") or ():
@@ -1028,7 +1113,7 @@ class Dashboard(WSHandlers):
         # diagnostics never show an old digest beside an honestly stale row.
         public["fleet_patch"] = desired
         public["devices"] = {uid: await self.public_device(device, desired)
-                             for uid, device in self.state.devices.items()}
+                             for uid, device in public["devices"].items()}
         declarations = self.live_control_declarations()
         events = self.live_event_declarations()
         public["live_controls"] = {
@@ -1420,6 +1505,8 @@ class Dashboard(WSHandlers):
                     f"generation is already active for {slot}."})
 
         deadline = time.monotonic() + FETCH_TIMEOUT_SECONDS + 1.0
+        next_patch_request = {}
+        patch_request_interval = {}
         while (waiting and generation == self.fleet_generation
                and time.monotonic() < deadline):
             for uid in tuple(waiting):
@@ -1434,6 +1521,20 @@ class Dashboard(WSHandlers):
                     ready.add(uid)
                 elif (device.get("fetch") or {}).get(slot) in ("err", "timeout"):
                     waiting.remove(uid)
+                elif (device.get("fetch") or {}).get(slot) == "ok":
+                    # Allow the bridge's post-fetch query one full interval,
+                    # even if it replies promptly with a stale inventory.
+                    now = time.monotonic()
+                    if uid not in next_patch_request:
+                        patch_request_interval[uid] = REQUEST_TIMEOUT_SECONDS
+                        next_patch_request[uid] = now + patch_request_interval[uid]
+                    elif now >= next_patch_request[uid]:
+                        # request() suppresses overlapping queries. Re-arm on
+                        # suppression too; accepted re-queries back off per box.
+                        if self.osc.request(uid, "patches"):
+                            patch_request_interval[uid] = min(
+                                30.0, patch_request_interval[uid] * 2)
+                        next_patch_request[uid] = now + patch_request_interval[uid]
             if waiting:
                 await asyncio.sleep(0.1)
 
@@ -1962,6 +2063,21 @@ class Dashboard(WSHandlers):
         self.restore_live_state()
 
 
+def refuse_stray_websockets(app):
+    """Close a websocket for any path but /ws, saying which path it asked for.
+
+    Register after the /ws route and before the static mount: otherwise the
+    handshake falls through to StaticFiles, which fails it with a 500 and a
+    traceback that names no path.
+    """
+    @app.websocket("/{path:path}")
+    async def stray_websocket(ws: WebSocket, path: str):
+        client = f"{ws.client.host}:{ws.client.port}" if ws.client else "unknown"
+        log.warning("Refused a websocket to /%s from %s (Origin %s, User-Agent %s); the dashboard's is /ws",
+                    path, client, ws.headers.get("origin", "-"), ws.headers.get("user-agent", "-"))
+        await ws.close(code=1008)
+
+
 def create_app(args):
     dashboard = Dashboard(args)
 
@@ -1977,6 +2093,8 @@ def create_app(args):
     async def websocket_endpoint(ws: WebSocket):
         await dashboard.websocket(ws)
 
+    refuse_stray_websockets(app)
+
     assets, patches = dashboard.assets_dir, dashboard.patches_dir
 
     @app.get("/bopos.devices")
@@ -1991,16 +2109,27 @@ def create_app(args):
         return PlainTextResponse("\n".join(lines) + "\n")
 
     @app.get("/assets/{slot}/.manifest.json")
-    def assets_manifest(slot: str):
-        return JSONResponse(directory_manifest(assets, slot, "asset"))
+    def assets_manifest(slot: str, request: Request):
+        if request.client and not dashboard.served_bytes.allowed(request.client.host):
+            return PlainTextResponse("Transfer retired", status_code=409)
+        manifest = directory_manifest(assets, slot, "asset")
+        # the Pi's first contact for a fetch: activity, not bytes
+        if request.client:
+            dashboard.served_bytes.touch(request.client.host)
+        return JSONResponse(manifest)
 
     @app.get("/patches/{name}/.manifest.json")
-    def patches_manifest(name: str):
-        return JSONResponse(directory_manifest(patches, name))
+    def patches_manifest(name: str, request: Request):
+        manifest = directory_manifest(patches, name)
+        if request.client:
+            dashboard.served_bytes.touch(request.client.host)
+        return JSONResponse(manifest)
 
-    app.mount("/assets", DistributionStaticFiles(directory=assets), name="assets")
+    served = dashboard.served_bytes
+    app.mount("/assets", DistributionStaticFiles(
+        directory=assets, served=served, asset_gate=True), name="assets")
     app.mount("/patches", DistributionStaticFiles(
-        directory=patches), name="patches")
+        directory=patches, served=served), name="patches")
     static = os.path.join(os.path.dirname(__file__), "static")
 
     @app.get("/facilitator")
@@ -2026,8 +2155,11 @@ def parse_args():
     parser.add_argument("--stream-port", type=int, default=5551)
     parser.add_argument("--send-port", type=int, default=6660)
     parser.add_argument("--osc-target", default="255.255.255.255")
-    parser.add_argument("--data-dir", default=os.path.dirname(__file__),
-                        help="Host data root containing projects/, devices.json and current-project")
+    parser.add_argument("--data-dir",
+                        help="Host data root holding devices.json and current-project "
+                             "(default: this folder); given without --projects-dir, projects/ too")
+    parser.add_argument("--projects-dir",
+                        help="Folder of project folders (default: projects/ at the repo root)")
     parser.add_argument("--devices-file")
     parser.add_argument("--assets-dir", default=os.path.join(REPO_DIR, "assets"))
     parser.add_argument("--patches-dir", default=os.path.join(REPO_DIR, "patches"))
@@ -2043,10 +2175,33 @@ def parse_args():
     parser.add_argument("--sim-io-send-port", type=int, default=6662, help=argparse.SUPPRESS)
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--debug", action="store_true")
-    return parser.parse_args()
+    options = parser.parse_args()
+    options.data_dir, options.projects_dir, options.projects_note = resolve_data_paths(
+        options.data_dir, options.projects_dir)
+    return options
+
+
+def quiet_running_line(record):
+    """Uvicorn announces its bind address ("running on http://0.0.0.0:…, press
+    CTRL+C"), which reads like an address to open; run.sh already printed the
+    real one, so keep only "Uvicorn running"."""
+    if isinstance(record.msg, str) and record.msg.startswith("Uvicorn running on"):
+        record.msg, record.args = "Uvicorn running", ()
+        record.__dict__.pop("color_message", None)
+    return True
 
 
 if __name__ == "__main__":
     options = parse_args()
     logging.basicConfig(level=logging.DEBUG if options.debug else logging.INFO)
-    uvicorn.run(create_app(options), host=options.host, port=options.port)
+    if options.projects_note:
+        logging.info(options.projects_note)
+    # Config sets up uvicorn's loggers, so the filter goes on after it.
+    config = uvicorn.Config(create_app(options), host=options.host, port=options.port)
+    logging.getLogger("uvicorn.error").addFilter(quiet_running_line)
+    try:
+        uvicorn.Server(config).run()
+    except KeyboardInterrupt:
+        # Uvicorn shuts down cleanly on Ctrl-C, then re-raises the signal;
+        # exit quietly with the usual interrupted status, not a traceback.
+        sys.exit(130)

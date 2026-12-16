@@ -30,11 +30,24 @@ slots like any other asset content.
 
 1. Copy or create the slot folder under `assets/` on the dashboard host.
 2. Open **Assets** in the dashboard and refresh the host catalog.
-3. Select one online physical device that is assigned to a Seat.
-4. Use **Send** for an absent slot or **Update** when its content is stale.
+3. Choose **All** (every online physical device that is assigned to a Seat) or
+   one such device.
+4. Use **Send** for an absent slot or **Update** when its content is stale. With
+   **All** the button reads **Send to N**, counting the devices that don't
+   already hold the current slot; those that do are skipped.
 5. Use a new side-by-side slot name for substantial revisions when rollback
    matters—for example, send `belief-system-001`, switch the patch to it, then
    remove `belief-system-000` after a confidence period.
+
+Sends to several devices wait in a queue shown above the catalog. The dashboard
+sends to up to four devices at once (**Devices at once**, default one; one is
+the gentlest on a shared Wi-Fi network, and a wired connection for the
+dashboard machine helps most), shows how many megabytes each has received, and
+an exact percentage when the slot was absent on that device. **Cancel
+remaining** drops the devices still waiting; a device already fetching
+finishes, because a transfer can't be cancelled on the device. A device that
+fails shows why and offers **Retry**. The queue lives in the dashboard: a
+restart empties it, and each device's own inventory remains the record.
 
 Updating an existing slot changes files in place while the engine keeps
 running. If the active patch declares that slot, it may observe a partial

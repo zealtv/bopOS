@@ -216,7 +216,8 @@ class ProjectStorageTests(unittest.TestCase):
         self.assertFalse(destination.exists())
 
     def test_runtime_paths_are_gitignored(self):
-        for path in ("dashboard/projects/demo/project.json",
+        for path in ("projects/demo/project.json", "projects/demo/files/qtable/session.json",
+                     "dashboard/projects/demo/project.json",
                      "dashboard/projects/demo/show.json",
                      "dashboard/projects/demo/shows/Opening Night.json", "dashboard/devices.json",
                      "dashboard/current-project"):

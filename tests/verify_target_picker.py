@@ -503,14 +503,23 @@ def assets_pass(browser, base_url):
           page.locator("#asset-target").count() == 0)
     page.wait_for_function(
         "() => document.querySelectorAll("
-        "'#asset-target-host [data-target-toggle]').length === 2")
-    chips = page.evaluate("""() => [...document.querySelectorAll(
+        "'#asset-target-host [data-target-toggle]').length === 3")
+    read_chips = lambda: page.evaluate("""() => [...document.querySelectorAll(
       '#asset-target-host [data-target-toggle]')].map(chip => ({
         uid: chip.dataset.targetToggle,
         on: chip.getAttribute('aria-pressed') === 'true',
         disabled: chip.disabled,
         text: chip.innerText.trim(),
       }))""")
+    everything = read_chips()
+    check("the picker offers All, chosen by default, counting the eligible devices",
+          everything[0]["uid"] == "all" and everything[0]["on"]
+          and everything[0]["text"] == "All \u00b7 1 device", repr(everything))
+    page.click(f'#asset-target-host [data-target-toggle="{UID_A}"]')
+    page.wait_for_function(
+        "uid => document.querySelector(`#asset-target-host [data-target-toggle=\"${uid}\"]`)"
+        "?.getAttribute('aria-pressed') === 'true'", arg=UID_A)
+    chips = [chip for chip in read_chips() if chip["uid"] != "all"]
     eligible = [chip for chip in chips if not chip["disabled"]]
     ineligible = [chip for chip in chips if chip["disabled"]]
     check("every discovered device is a chip", len(chips) == 2, repr(chips))

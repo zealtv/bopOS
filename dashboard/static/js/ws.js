@@ -2,7 +2,7 @@
   // Snapshots replay latest-per-type. Pre-handler events expire; unconsumed
   // streams are discarded. Subscriptions install their handlers first.
   const SNAPSHOT_TYPES = new Set([
-    "state", "distribution", "show", "show_warnings", "show_playback", "observed_points",
+    "state", "distribution", "asset_queue", "show", "show_warnings", "show_playback", "observed_points",
   ]);
   const STREAM_TYPES = new Set(["osc_in", "osc_out", "sync", "heartbeat",
     "point_frame", "telemetry", "capture_counters", "clock_summary", "io_samples", "editor_io"]);

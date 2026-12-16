@@ -194,6 +194,8 @@ class Device:
         # that doesn't report its provision levels (contract 1.27).
         self.provision = provision
         self.unresponsive = unresponsive
+        # --fail-fetch: answer every fetch with /os/fetched err
+        self.fetch_fails = False
         self.state = "booting"
         self.gain = 0.0
         self.gain2 = 0.0
@@ -840,7 +842,7 @@ class SimFleet:
             "slot": slot,
             "phase": "queued",
             "active": slot == "patch:" + device.active_patch,
-            "ok": True,
+            "ok": not device.fetch_fails,
         }
         self.fetch_jobs[key] = job
         self.send_fetch_state(source, slot, "queued")
@@ -1391,6 +1393,9 @@ def load_devices(args):
                       release=releases[index % len(releases)],
                       provision=provisions[index % len(provisions)])
                for index, (mac, hostname, device_id) in enumerate(identities)]
+    failing = {name.strip() for name in str(getattr(args, "fail_fetch", "") or "").split(",") if name.strip()}
+    for device in devices:
+        device.fetch_fails = device.hostname in failing
     if getattr(args, 'io_config', None):
         with open(args.io_config) as source:
             fake_io = io_protocol.validate_io(json.load(source))
@@ -1420,6 +1425,9 @@ def parse_args():
     parser.add_argument('--io-config', help='JSON IO object defining a fake bus/modules for each device')
     parser.add_argument("--hb-interval", type=float, default=10.0)
     parser.add_argument("--boot-secs", type=float, default=15.0)
+    parser.add_argument("--fail-fetch", default="",
+                        help="comma-separated hostnames (sim3,sim4) whose fetches always "
+                             "end in /os/fetched err, for verifying retry paths")
     parser.add_argument("--fetch-seconds", type=float, default=0.9,
                         help="simulated duration of one patch/asset fetch")
     parser.add_argument("--target", default="255.255.255.255")

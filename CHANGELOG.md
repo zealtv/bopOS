@@ -6,6 +6,41 @@ project storage schema. Releases with the same major number interoperate in
 one fleet subject to the compatibility exceptions recorded below. See
 [docs/releasing.md](docs/releasing.md) for the cycle.
 
+## v1.2.0 (2026-12-16): contract 1.28 · provision level 2 · schema 1
+
+- **Faster asset updates.** Before fetching, a device no longer re-reads
+  every file it already holds: a file unchanged on disk since the device last
+  verified it counts as current by its stored hash, so re-sending a slot with
+  a few changed files spends seconds checking instead of minutes. Downloaded
+  files are still hash-verified. Each finished row in the send queue shows how
+  long the device spent receiving and how long checking. Device change; the
+  OSC contract gains an editorial note only (1.28 am.).
+
+- **Projects at the top level.** Projects live in `projects/` beside
+  `patches/` by default, new `--projects-dir` sets another folder, and a
+  project can hold a `files` folder of working files that the dashboard
+  ignores. An install that has only `dashboard/projects/` keeps using it and
+  logs how to move it; an explicit `--data-dir` alone keeps projects
+  under it. The device registry and current-project file stay in `dashboard/`.
+  No change to the devices or the OSC contract.
+
+- **Assets: send to All.** The Assets tab's device picker has an **All** chip.
+  A send to All (or to one device) joins a queue shown above the catalog:
+  each device's row shows its state and how many megabytes it has received (an
+  exact percentage when the slot was absent), a device that already holds the
+  current slot is skipped, a device that goes quiet for two minutes fails and
+  offers **Retry**, and **Cancel remaining** drops the devices still waiting.
+  The dashboard sends to one device at a time by default; **Devices at once**
+  allows up to four. The queue doesn't survive a dashboard restart. The
+  dashboard now also asks once, before queuing, when the running patch
+  declares the slot. No change to the devices or the OSC contract.
+
+- **Patch and asset pushes.** The dashboard sends each device its fetch
+  request at the device's own address instead of broadcasting it, and resends
+  it (after 3, 6, 12, 24 and 48 s) until the device acknowledges, so one lost
+  message no longer leaves a device "unanswered" until someone pushes again.
+  No change to the devices or the OSC contract.
+
 ## v1.1.0 (2026-12-09): contract 1.28 · provision level 2 · schema 1
 
 - **OSCQuery.** The dashboard describes the outside input over HTTP on TCP

@@ -58,6 +58,11 @@ FETCH_TIMEOUT_SECONDS = 1800       # large media can be slow; UDP loss must stil
 # out only demotes it to a tombstone, never forgets it, so the bound can be
 # generous without risking misattribution.
 FETCH_STALL_SECONDS = 120
+# Gaps between resends of a fetch the node hasn't acknowledged: one lost
+# datagram no longer waits for the stall window. About 93 s in all, inside it.
+# A resend names the same generation, and a node joins a duplicate requester
+# to the running job (contract sec 9), so a late first copy costs nothing.
+FETCH_RESEND_DELAYS = (3, 6, 12, 24, 48)
 REQUEST_TIMEOUT_SECONDS = 5.0
 # Longer than the node's 3-second local bridge receipt deadline. This is
 # dashboard-only pending state; it does not add a wire reason or receipt.
@@ -182,6 +187,8 @@ class OSCBridge:
         # Called when a node replies to a patch fetch: a switch that was
         # waiting on a silent fetch gets its verdict window back.
         self.fetch_replied = lambda uid, slot, serial: None
+        # The asset queue owns progress/stall deadlines and HTTP retirement.
+        self.asset_fetch_active = lambda uid, serial: False
         # Called when a switch receipt reaches an attempt that had been left
         # unanswered: the attempt gets a fresh reconcile window.
         self.switch_acknowledged = lambda uid, attempt: None
@@ -1050,6 +1057,10 @@ class OSCBridge:
         if not device or int(device.get("id", -1)) < 0:
             return
         records = self.fetch_pending.setdefault(slot, deque())
+        if not slot.startswith("patch:") and any(
+                r["uid"] == uid for key, pending in self.fetch_pending.items()
+                if not key.startswith("patch:") for r in pending):
+            return False  # asset HTTP fence cannot reopen over an unresolved node job
         stranded = [record for record in records
                     if record["uid"] == uid and not self._fetch_live(record)]
         if any(record["uid"] == uid and record not in stranded
@@ -1080,16 +1091,54 @@ class OSCBridge:
             previous.cancel()
         record["phase"] = "sent"
         record["updated_at"] = time.monotonic()
+        self._schedule_fetch_resend(slot, record, 0)
         answer_check = slot.startswith("patch:")
         record["timeout"] = asyncio.get_running_loop().call_later(
             min(FETCH_STALL_SECONDS, FETCH_TIMEOUT_SECONDS) if answer_check else FETCH_TIMEOUT_SECONDS,
             self._fetch_answer_deadline if answer_check else self._expire_fetch,
             slot, record)
         device.setdefault("fetch", {})[slot] = "sent"
-        self.send_physical(
-            f"/{int(device['id'])}/os/fetch", [record["uri"], slot])
+        self._send_fetch_datagram(device, record, slot)
         self.broadcast("device_update", device)
         return True
+
+    def _send_fetch_datagram(self, device, record, slot):
+        """Send one /os/fetch to the device's own address when it has one.
+
+        Broadcast on Wi-Fi gets no link-layer acknowledgement or retry, and a
+        box once missed two in a row that a unicast copy reached at once.
+        Without a known address the fetch still goes to the physical broadcast.
+        """
+        address, args = f"/{int(device['id'])}/os/fetch", [record["uri"], slot]
+        ip = device.get("ip")
+        if ip and not device.get("virtual"):
+            self._send_to(address, args, (str(ip), self.physical_destination[1]), "physical")
+        else:
+            self.send_physical(address, args)
+
+    def _schedule_fetch_resend(self, slot, record, attempt):
+        # Timers live beside the records, keyed by identity, not in them: a
+        # timer holding its own record makes two records' == recurse.
+        handles = self.__dict__.setdefault("_fetch_resends", {})
+        previous = handles.pop(id(record), None)
+        if previous:
+            previous.cancel()
+        if attempt < len(FETCH_RESEND_DELAYS):
+            handles[id(record)] = asyncio.get_running_loop().call_later(
+                FETCH_RESEND_DELAYS[attempt], self._resend_fetch, slot, id(record), attempt + 1)
+
+    def _resend_fetch(self, slot, key, attempt):
+        """Resend a generation still waiting for its first answer."""
+        self.__dict__.setdefault("_fetch_resends", {}).pop(key, None)
+        record = next((r for r in self.fetch_pending.get(slot, ()) if id(r) == key), None)
+        if record is None or record["phase"] != "sent":
+            return
+        device = self.state.devices.get(record["uid"])
+        if not device or int(device.get("id", -1)) < 0:
+            return
+        record["resends"] = record.get("resends", 0) + 1
+        self._send_fetch_datagram(device, record, slot)
+        self._schedule_fetch_resend(slot, record, attempt)
 
     def fetch_matches(self, uid, slot, fingerprint):
         """Whether an existing generation is already fetching these bytes.
@@ -2112,6 +2161,12 @@ class OSCBridge:
         device = self._device_for_reply("report", ip, report)
         if device:
             self._settle_wifi_handover(device, report, device["uid"] in requested)
+            # A timeout receipt only says no answer came in time; a report with
+            # Wi-Fi state is the node's own word, so it replaces the receipt
+            # (the Devices tab then compares it with the list).
+            if (isinstance(report.get("wifi"), dict)
+                    and (device.get("wifi_apply") or {}).get("phase") == "timeout"):
+                device.pop("wifi_apply")
             device["report"] = report
             self.converge_performance(device)
             if isinstance(report.get("hostname"), str):
@@ -2229,6 +2284,9 @@ class OSCBridge:
             return
         slot, phase = str(args[0]), str(args[1])
         record = self._fetch_record(slot, ip, phase)
+        if (record and not slot.startswith("patch:")
+                and record["phase"] == "expired"):
+            return  # a delayed progress datagram cannot resurrect retired bytes
         if record and phase in ("queued", "fetching"):
             record["phase"] = phase
             record["updated_at"] = time.monotonic()
@@ -2245,8 +2303,14 @@ class OSCBridge:
         record = self._fetch_record(slot, ip, "terminal")
         if not record:
             return
-        expired = record["phase"] == "expired"
         pending = self.fetch_pending.get(slot)
+        # Asset retries cannot pass an unresolved generation, even after HTTP
+        # retirement. A late receipt is therefore attributable to these same
+        # bytes. Keep the conservative barrier if any successor exists (and
+        # always for patches, whose retry policy is unchanged).
+        expired = record["phase"] == "expired" and (
+            slot.startswith("patch:") or any(
+                r is not record and r["uid"] == record["uid"] for r in pending or ()))
         try:
             pending.remove(record)
         except (AttributeError, ValueError):
@@ -2272,10 +2336,13 @@ class OSCBridge:
                 device["fetch"][slot] = "timeout"
                 self.fetch_replied(record["uid"], slot, record["serial"])
                 self.broadcast("device_update", device)
+            if device and not slot.startswith("patch:"):
+                self.request_assets(record["uid"])
             return
         device = self.state.devices.get(record["uid"])
         if device:
             device.setdefault("fetch", {})[slot] = "ok" if status == "ok" else "err"
+            device.setdefault("fetch_serial", {})[slot] = record["serial"]
             self.fetch_replied(record["uid"], slot, record["serial"])
             if status == "ok":
                 device.setdefault("distribution", {})[slot] = record["fingerprint"]
@@ -2332,6 +2399,8 @@ class OSCBridge:
         matches = [record for record in records
                    if self.state.devices.get(record["uid"], {}).get("ip") == ip]
         candidates = matches or list(records)
+        if not matches and not slot.startswith("patch:"):
+            return None
         expected = ({"queued": "sent", "fetching": "queued"}.get(phase))
         if expected:
             return next((record for record in candidates
@@ -2360,6 +2429,10 @@ class OSCBridge:
     def _expire_fetch(self, slot, record):
         pending = self.fetch_pending.get(slot)
         if not pending or record not in pending:
+            return
+        if self._asset_fetch_active(slot, record):
+            record["timeout"] = asyncio.get_running_loop().call_later(
+                FETCH_STALL_SECONDS, self._expire_fetch, slot, record)
             return
         # A patch request that never drew any reply stays "unanswered" after
         # expiry: this is explicit evidence of silence, which "timeout" is not
@@ -2400,6 +2473,17 @@ class OSCBridge:
             device.setdefault("fetch", {})[slot] = phase
             self.broadcast("device_update", device)
 
+    def _asset_fetch_active(self, slot, record):
+        return (not (slot or "").startswith("patch:")
+                and self.asset_fetch_active(record["uid"], record["serial"]))
+
+    def retire_asset_fetch(self, uid, slot):
+        """Keep an attribution barrier after the queue fences the HTTP work."""
+        for record in self.fetch_pending.get(slot, ()):
+            if record["uid"] == uid:
+                self._tombstone_fetch(slot, record)
+                record.get("timeout") and record["timeout"].cancel()
+
     def _fetch_live(self, record):
         """Whether this generation can still plausibly be running on the node.
 
@@ -2412,6 +2496,8 @@ class OSCBridge:
         to the running transfer. Being unable to be wrong cost a 30-minute
         silent lockout on every push to the slot.
         """
+        if self._asset_fetch_active(None, record):
+            return True
         if record["phase"] == "expired":
             return False
         return time.monotonic() - record.get("updated_at", 0) < FETCH_STALL_SECONDS
@@ -2425,7 +2511,7 @@ class OSCBridge:
         """
         for slot, records in list(self.fetch_pending.items()):
             for record in list(records):
-                if record["uid"] == uid:
+                if record["uid"] == uid and not self._asset_fetch_active(slot, record):
                     self._tombstone_fetch(slot, record, self._retired_phase(slot, record))
 
     @staticmethod

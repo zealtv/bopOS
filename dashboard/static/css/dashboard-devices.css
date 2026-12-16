@@ -95,3 +95,6 @@
   min-height: var(--detail-action-h);
   padding: var(--pad-control);
 }
+
+.device-name-filter { display: grid; gap: 4px; color: var(--dim); font-size: 12px; margin-top: var(--space-3); }
+.device-name-filter input { width: 100%; min-width: 0; }

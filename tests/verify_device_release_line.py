@@ -157,7 +157,8 @@ def main():
                 page.goto(base_url)
                 page.wait_for_selector("#ws-status.online")
                 page.wait_for_function(
-                    "() => Object.keys(installation.devices||{}).length === 3")
+                    "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                    arg=[case[0] for case in CASES])
                 page.click("#tab-button-devices")
                 page.wait_for_selector("#tab-devices:not([hidden])")
                 for uid, flag, shown, title in CASES:

@@ -324,6 +324,13 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+/* A hidden tab stays hidden in any layout. The stack rule above ties style.css's
+   .tab-panel[hidden] on specificity and loads later, so without this a stacked
+   Seats tab stayed on screen above the tab chosen after it
+   (tests/verify_seats_tab_switch.py). */
+.tab-panel.seats-tab[hidden] {
+  display: none;
+}
 .seats-tab[data-layout="stack"] > .seats-strip,
 .seats-tab[data-layout="stack"] .seats-work {
   width: auto;

@@ -6,8 +6,10 @@ __pycache__/
 /bopos.config
 /state/
 /dashboard/installation.json
+/projects/
 /dashboard/projects/
 /dashboard/devices.json
+/dashboard/performance.json
 /dashboard/current-project
 /dashboard/installations/
 /assets/*

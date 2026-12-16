@@ -106,7 +106,7 @@ Ctrl/Cmd+Z is a global, server-authoritative undo shared by every connected
 client; redo is deferred.
 
 A project has one or more shows, each persisted as JSON in
-`dashboard/projects/<project>/shows/<name>.json` (the file name is the show's
+`projects/<project>/shows/<name>.json` (the file name is the show's
 name), and one of them is open: `current_show` in `project.json`. The schema
 and playback semantics live in
 `dashboard/show_model.py` (document model) and `dashboard/show_engine.py`
@@ -140,9 +140,8 @@ From the repo root, `./run.sh` is a shortcut for exactly that (run `./install-da
 once first to build the venv). Extra flags pass straight through, e.g.
 `./run.sh --port 9000`.
 
-`--host 0.0.0.0` is what the server *binds* to; it is not an address to browse
-to. Open the LAN address `./run.sh` prints — the address you browse to is the
-one nodes are told to fetch patches from.
+Open the LAN address `./run.sh` prints, not `0.0.0.0`: boxes fetch patches and
+assets from the address you open ([Install §5](../docs/INSTALL.md#5-first-contact)).
 
 ## Clock sync & cue timing
 
@@ -169,8 +168,10 @@ Sim spread is a single-machine floor; the honest number is the hardware run.
 
 `--port` HTTP port (5580) · `--listen-port` OSC in (5550) · `--send-port` OSC
 out (6660) · `--osc-target` unicast/broadcast target (255.255.255.255) ·
-`--data-dir` host root containing projects, device registry and current-project · `--assets-dir` host asset folders served
-at `/assets` · `--patches-dir` host patch folders served at `/patches` ·
+`--projects-dir` folder of project folders (`projects/` at the repo root) ·
+`--data-dir` host root for the device registry and current-project
+(`dashboard/`; given without `--projects-dir`, its `projects/` holds the
+projects) · `--assets-dir` host asset folders served at `/assets` · `--patches-dir` host patch folders served at `/patches` ·
 `--public-url` URL nodes should fetch from. Nodes are told to fetch patches and
 assets from **whichever address you opened the dashboard at**, so open its LAN
 address (`./run.sh` prints it). When the dashboard is opened through `localhost`,
@@ -212,10 +213,17 @@ remove-plus-add identity changes. Old presentation-only `group` fields are
 ignored when loaded and stripped on the next save; the editor no longer shows
 them.
 
-Project state lives in `dashboard/projects/<project>/project.json` (Seats,
+Project state lives in `projects/<project>/project.json` (Seats,
 groups, fleet patch, current site, master and Remote commands). Geometry lives
 in `projects/<project>/sites/<site>.json`: room, listener and a positions map
 keyed by Seat id. Seats have no stored positions.
+`projects/` sits beside `patches/` and stays out of Git. A project folder may
+hold a `files` folder of its own working files, which the dashboard ignores.
+An install whose `projects/` holds no project while `dashboard/projects/` holds
+some keeps using the old folder and logs one line at start-up. To move it, stop
+the dashboard and run `mv dashboard/projects projects`; if `projects/` already
+exists, move the project folders inside it instead. If both folders hold
+projects, `projects/` wins.
 The host device registry lives in `dashboard/devices.json`, and
 `dashboard/current-project` names the open project. The Seats and Devices tabs let
 you type each element's x/y relative to that origin; the dashboard converts it
@@ -245,7 +253,7 @@ Before starting an existing installation with this layout, run
 the first project and host registry, leaves the source untouched, and refuses
 to overwrite existing destination data. For a project already converted by
 the earlier project-storage migration, run
-`python tools/migrate_sites.py dashboard/projects/<project>/project.json`.
+`python tools/migrate_sites.py projects/<project>/project.json`.
 Both migrations create a default site from the old geometry and convert legacy
 venue snapshots whose Seat ids match. They report unmatched snapshots and
 preserve all sources; the site migration keeps `project.json.pre-sites`.
@@ -261,7 +269,7 @@ that show file into the open project's shows as its current show, byte for
 byte, refusing an invalid show or an existing show of that name.
 A project from before multiple shows keeps its one show in `show.json`; the
 dashboard opens it read-only until
-`python tools/migrate_shows.py dashboard/projects/<project>/project.json`
+`python tools/migrate_shows.py projects/<project>/project.json`
 copies it, byte for byte, to `shows/<its name>.json` as the current show,
 leaving `show.json` in place and keeping `project.json.pre-shows`.
 

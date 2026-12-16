@@ -168,7 +168,9 @@ def main():
                 page.goto(base_url)
                 page.wait_for_selector("#ws-status.online")
                 page.wait_for_selector("#monitor-dock")
-                page.wait_for_function("() => Object.keys(installation.devices).length === 1")
+                page.wait_for_function(
+                    "uids => uids.every(uid => installation.devices?.[uid]?.online)",
+                    arg=[UID])
 
                 # One header home, with no copies on other surfaces.
                 check("MUTE ALL lives in the app header",

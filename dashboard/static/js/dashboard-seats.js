@@ -181,7 +181,7 @@ function renderGroups() {
         seatQuery,
       })
     : "";
-  content.innerHTML = `<div class="group-rows">${
+  const html = `<div class="group-rows">${
     rows || '<p class="dim">No groups yet</p>'
     }</div><p id="group-limit" class="group-limit" role="status" ${
     groupMessage ? "" : "hidden"
@@ -190,6 +190,21 @@ function renderGroups() {
     }</p>${
     detail
     }`;
+  // Every device message re-renders the whole page, many times a second with
+  // a fleet online. Rebuilding this panel closes an open ⋯ menu and scrolls
+  // the member list back to the top, so skip a rebuild that would change
+  // nothing, and carry the open menu and scroll positions across one that does.
+  if (content._groupsHtml === html) return;
+  const openMenu = content.querySelector("details.group-overflow[open]")?.closest("[data-group-row]")?.dataset.groupRow;
+  const memberScroll = content._groupsActive === active?.id ? content.querySelector(".membership-list")?.scrollTop || 0 : 0;
+  const panelScroll = panel.scrollTop;
+  content.innerHTML = html;
+  content._groupsHtml = html;
+  content._groupsActive = active?.id;
+  if (openMenu != null) content.querySelector(`[data-group-row="${openMenu}"] details.group-overflow`)?.setAttribute("open", "");
+  const memberList = content.querySelector(".membership-list");
+  if (memberList) memberList.scrollTop = memberScroll;
+  panel.scrollTop = panelScroll;
   $("#group-create").onclick = () => {
     submitGroupName(prompt("Group name (1–32 lowercase letters, digits, _ or -):", ""));
   };
@@ -198,6 +213,7 @@ function renderGroups() {
   content.querySelectorAll("[data-group-rename]").forEach(
     (button) =>
       (button.onclick = () => {
+        button.closest("details")?.removeAttribute("open");
         const group = groupById(button.dataset.groupRename);
         if (group) submitGroupName(prompt("Rename group (1–32 lowercase letters, digits, _ or -):", group.name), Number(group.id));
       }),
@@ -205,6 +221,7 @@ function renderGroups() {
   content.querySelectorAll("[data-group-delete]").forEach(
     (button) =>
       (button.onclick = () => {
+        button.closest("details")?.removeAttribute("open");
         const group = groupById(button.dataset.groupDelete);
         if (group && confirm(`Delete ${group.name} (g${group.id})? Seat memberships will be removed.`)) {
           visibleGroups = visibleGroups.map((id) => (id === Number(group.id) ? null : id));

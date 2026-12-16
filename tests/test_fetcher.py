@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 
 import fetcher  # noqa: E402
+import identity  # noqa: E402
 import manifest  # noqa: E402
 
 
@@ -82,6 +83,97 @@ class FetchManifestTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 with self.assertRaises(ValueError):
                     fetcher.parse_manifest(candidate)
+
+
+class CachedPrecheckTests(unittest.TestCase):
+    """An asset fetch trusts a stored digest whose stat signature still matches."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="bopos-precheck-")
+        self.root = Path(self.temp.name)
+        self.source = self.root / "source"
+        self.assets = self.root / "assets"
+        self.target = self.assets / "pack"
+        write_file(self.source / "one.wav", b"one")
+        write_file(self.source / "nested" / "two.wav", b"two")
+        identity._file_hashes.clear()
+        self.addCleanup(identity._file_hashes.clear)
+        self.addCleanup(self.temp.cleanup)
+
+    def fetch(self):
+        return fetcher.fetch(self.source.as_uri(), "pack", str(self.assets))
+
+    def hashed(self, run):
+        """Run, returning the installed (non-.part) files fetcher.sha256 read."""
+        seen = []
+        real = fetcher.sha256
+
+        def spy(path):
+            seen.append(path)
+            return real(path)
+        with mock.patch.object(fetcher, "sha256", spy):
+            self.assertTrue(run()[0])
+        return sorted(os.path.relpath(p, self.target) for p in seen
+                      if not p.endswith(".part"))
+
+    def test_unchanged_files_are_skipped_without_reading_them(self):
+        self.assertTrue(self.fetch()[0])
+        self.assertEqual(self.hashed(self.fetch), [])
+
+    def test_a_file_written_since_is_hashed_and_repaired(self):
+        self.assertTrue(self.fetch()[0])
+        write_file(self.target / "one.wav", b"bad")   # same size, new bytes
+        self.assertEqual(self.hashed(self.fetch), ["one.wav"])
+        self.assertEqual((self.target / "one.wav").read_bytes(), b"one")
+
+    def test_a_cache_miss_hashes_in_full_as_before(self):
+        self.assertTrue(self.fetch()[0])
+        identity._file_hashes.clear()
+        self.assertEqual(self.hashed(self.fetch), ["nested/two.wav", "one.wav"])
+
+    def test_a_stale_cached_digest_downloads_without_reading_the_file(self):
+        self.assertTrue(self.fetch()[0])
+        write_file(self.source / "one.wav", b"new")
+        self.assertEqual(self.hashed(self.fetch), [])
+        self.assertEqual((self.target / "one.wav").read_bytes(), b"new")
+
+    def test_a_patch_fetch_still_hashes_in_full(self):
+        write_patch(self.source)
+        patches = self.root / "patches"
+        fetch = lambda: fetcher.fetch(self.source.as_uri(), "patch:p", str(self.assets),
+                                      str(patches))
+        self.assertTrue(fetch()[0])
+        identity.seed_hashes(str(patches), str(patches / "p"),
+                             [{"path": "main.bin", "sha256": "0" * 64}])
+        self.assertTrue(fetch()[0])            # a wrong cached digest is ignored
+        self.assertEqual((patches / "p" / "main.bin").read_bytes(), b"current")
+
+    def test_a_failed_cache_save_keeps_the_fetch_result(self):
+        with mock.patch.object(identity, "save_hash_cache", side_effect=OSError(28, "full")):
+            ok, detail = self.fetch()
+        self.assertTrue(ok, detail)
+
+    def test_an_http_fetch_that_fails_midway_keeps_what_it_verified(self):
+        files = [{"path": name, "size": 3,
+                  "sha256": hashlib.sha256(body).hexdigest()}
+                 for name, body in (("a.wav", b"aaa"), ("b.wav", b"bbb"))]
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(
+            {"files": files}).encode()
+
+        def download(url, target, item):
+            if item["path"] == "b.wav":
+                return False
+            Path(target).write_bytes(b"aaa")
+            return True
+        with mock.patch.object(fetcher.urllib.request, "urlopen", return_value=response), \
+                mock.patch.object(fetcher, "_download", download):
+            ok, _ = fetcher.fetch("http://dash/assets/pack/.manifest.json", "pack",
+                                  str(self.assets))
+        self.assertFalse(ok)
+        self.assertEqual(identity.cached_digest(str(self.target / "a.wav")),
+                         files[0]["sha256"])
+        self.assertIsNone(identity.cached_digest(str(self.target / "b.wav")))
 
 
 class FileConvergenceTests(unittest.TestCase):
