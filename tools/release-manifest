@@ -13,6 +13,7 @@ public .github
 public .gitignore
 public .gitmodules
 public CHANGELOG.md
+public LICENSE.md
 public README.md
 public THIRD_PARTY_NOTICES.md
 public VERSION
@@ -25,6 +26,7 @@ public dashboard
 public docs
 public install-dashboard.sh
 public install-device.sh
+public licensing
 public patches
 public pd
 public python

@@ -106,19 +106,6 @@ manual fallback, and first-device checks.
 - [patches/](patches/README.md) — patch layout, the required manifest, demos
 - [assets/](assets/README.md) — asset slots for large media
 
-## Status — November 2026
-
-The software stack is implemented and exercised against a simulated fleet
-and real bench hardware: the OSC contract (see [the CHANGELOG](CHANGELOG.md)
-for the version each release speaks), the engine boundary, clock sync, spatial
-terms, the dashboard, patch and asset distribution, device input, and
-unattended updates. Pure Data is the supported engine; SuperCollider support is
-in progress. Installation-scale hardware verification (rig timing sweeps,
-multi-room deployments) continues; claims that depend on it are labelled
-honestly where they appear.
-
-Development happens in a private repository; this repository receives
-tagged releases from it. Devices track `main` here.
 
 ## Repository layout
 
@@ -136,3 +123,11 @@ assets/      host catalog of asset slots (large media)
 
 The [bop](https://github.com/zealtv/bop) Pure Data module library is
 included as a submodule.
+
+## Licence
+
+bopOS is source-available under the [bopOS Licence 1.0](LICENSE.md). It is
+free for small projects (project income of A$20,000 or less), testing,
+teaching and personal use, and other uses need a season licence at the rates
+in [licensing/RATES.md](licensing/RATES.md). Third-party components are
+listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

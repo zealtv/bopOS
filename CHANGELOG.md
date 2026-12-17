@@ -6,6 +6,16 @@ project storage schema. Releases with the same major number interoperate in
 one fleet subject to the compatibility exceptions recorded below. See
 [docs/releasing.md](docs/releasing.md) for the cycle.
 
+## v1.3.2 (2026-12-18): contract 1.28 · provision level 2 · schema 1
+
+- **bopOS now has a licence.** bopOS is released under the bopOS Licence 1.0
+  in [LICENSE.md](LICENSE.md), a source-available licence. It is free for
+  small projects (project income of A$20,000 or less), testing, teaching and
+  personal use; other uses need a season licence at the rates in
+  [licensing/RATES.md](licensing/RATES.md). The README has a Licence section
+  that points to both.
+- No change to the devices, the OSC contract or file formats.
+
 ## v1.3.1 (2026-12-17): contract 1.28 · provision level 2 · schema 1
 
 - **Open the workspace from Settings.** Settings → Workspace has an **Open in
