@@ -223,7 +223,7 @@ Publish pushes them to the public repository's `main` and `refs/tags/<tag>`.
 the public repository without tags, since its tags would collide with the
 development ones.
 
-bopOS is released under the bopOS Licence 1.0 in [LICENSE.md](../LICENSE.md),
+bopOS is released under the bopOS Licence 1.1 in [LICENSE.md](../LICENSE.md),
 a source-available licence: free for small projects and some other uses,
 with a season licence for everything else. The rates it charges are in
 [licensing/RATES.md](../licensing/RATES.md), and the licence links to that

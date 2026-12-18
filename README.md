@@ -126,7 +126,7 @@ included as a submodule.
 
 ## Licence
 
-bopOS is source-available under the [bopOS Licence 1.0](LICENSE.md). It is
+bopOS is source-available under the [bopOS Licence 1.1](LICENSE.md). It is
 free for small projects (project income of A$20,000 or less), testing,
 teaching and personal use, and other uses need a season licence at the rates
 in [licensing/RATES.md](licensing/RATES.md). Third-party components are

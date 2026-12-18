@@ -1,4 +1,4 @@
-# bopOS Licence 1.0
+# bopOS Licence 1.1
 
 Copyright © 2026 Robert Scott Jarvis. All rights reserved except as granted below.
 
@@ -15,7 +15,6 @@ Copyright © 2026 Robert Scott Jarvis. All rights reserved except as granted bel
 
 **3. Paid use.** Every other use needs a commercial licence at the current rates published at github.com/zealtv/bopos/blob/main/licensing/RATES.md, arranged before first public use, or within 30 days if a free project's income unexpectedly passes the threshold. Hiring out equipment running bopOS, or operating it for others as a paid service, always needs a licence, whatever the project's size. The rate that applies is the one current when you arrange the licence.
 
-What counts is the use, not who you are. The same test applies to everyone, artists included. Being a charity, not-for-profit or government body does not on its own make a use free.
 
 There are no licence keys; this works on trust. Unsure? Ask [bob@zeal.co](mailto:bob@zeal.co).
 
