@@ -268,7 +268,9 @@ with sync_playwright() as playwright:
         {identity: "big", name: "big", kind: "float", min: 0, max: 20000, default: 12345.678},
         {identity: "density", name: "density", kind: "float", min: 0, max: 1, default: 0.5},
         {identity: "count", name: "count", kind: "int", min: 0, max: 99999999, default: 1234567},
-        {identity: "huge", name: "huge", kind: "int", min: 0, max: 99999999, default: 12345678},
+        // Long enough that no font fits it at the smallest size: 8 digits
+        // fit at 9px on the Linux runner's fonts (CI, 2026-12-19).
+        {identity: "huge", name: "huge", kind: "int", min: 0, max: 9999999999999, default: 1234567890123},
       ];
       const seat = {id: 0, bound: "u0", params: {density: 0.7006184, big: 12345.678}};
       window.installation = {seats: {0: seat}, live_controls: {declarations}};
@@ -319,7 +321,7 @@ with sync_playwright() as playwright:
           repr(by_name.get("count value")))
     check("a number too long to fit even at the smallest size is abbreviated",
           by_name["huge value"]["over"] <= 0.5
-          and by_name["huge value"]["text"] != "12345678",
+          and by_name["huge value"]["text"] != "1234567890123",
           repr(by_name.get("huge value")))
     check("no card box is clipped by its own edge",
           not any(row["clipped"] for row in rows), repr(rows))

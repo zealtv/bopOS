@@ -163,10 +163,10 @@ def main():
                           raw == want, repr(raw))
                     row = page.locator(f'#device-roster .device-row[data-uid="{uid}"]')
                     tip = row.get_attribute("data-tip") or ""
-                    check(f"{uid[-2:]} roster row {'shows' if flagged else "doesn't show"} the flag",
+                    check(f"{uid[-2:]} roster row {'shows' if flagged else 'does not show'} the flag",
                           ("needs bopos update" in row.inner_text()) == flagged,
                           row.inner_text())
-                    check(f"{uid[-2:]} roster tooltip {'explains' if flagged else "doesn't mention"} the flag",
+                    check(f"{uid[-2:]} roster tooltip {'explains' if flagged else 'does not mention'} the flag",
                           ("Needs bopos update: run it on this device." in tip) == flagged, tip)
                     if flagged:
                         check(f"{uid[-2:]} tooltip names both levels",
@@ -180,7 +180,7 @@ def main():
                           ("Needs bopos update" in version.inner_text()) == flagged,
                           version.inner_text())
                     identity = page.locator("#detail").inner_text()
-                    check(f"{uid[-2:]} identity fold {'carries' if flagged else "doesn't carry"} the fault",
+                    check(f"{uid[-2:]} identity fold {'carries' if flagged else 'does not carry'} the fault",
                           ("Needs bopos update" in identity) == flagged, identity[:400])
                     facts = page.locator("#detail dl").last.inner_text()
                     if want is not None:

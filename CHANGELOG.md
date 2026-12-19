@@ -7,6 +7,16 @@ one fleet, dashboard first (update the dashboard before or with the devices),
 subject to the compatibility exceptions recorded below. See
 [docs/releasing.md](docs/releasing.md) for the cycle.
 
+## v1.3.4 (2026-12-20): contract 1.28 · provision level 2 · schema 1
+
+- **The public test run passes again.** Two tests failed in the public
+  repository's continuous integration since 6 December: one used Python
+  3.12 string syntax that the CI's Python 3.11 can't read, and one expected
+  a number to overflow a value box at a width that depends on the fonts
+  installed. Both are fixed; no change to the dashboard or the devices.
+
+No change to the devices, the OSC contract or file formats.
+
 ## v1.3.3 (2026-12-20): contract 1.28 · provision level 2 · schema 1
 
 - **The installer makes the workspace.** `./install-dashboard.sh` now
