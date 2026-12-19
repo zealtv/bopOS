@@ -508,3 +508,50 @@ def prepare(paths):
     report = ensure_pd_link(paths.workspace, paths.repo_dir)
     report["seeded"] = seeded
     return report
+
+
+def install_report(host_settings=None, repo_dir=REPO_DIR):
+    """What `install-dashboard.sh` shows for the workspace step: (exit status,
+    lines). It calls the same `resolve` and `prepare` the dashboard runs at
+    start-up, so the folders, the demos and the pd link match. An install in
+    the old layout gets the move note and nothing is made beside its files; a
+    chosen workspace that can't be used is reported, and nothing is made."""
+    try:
+        paths = resolve(host_settings=host_settings, repo_dir=repo_dir)
+    except WorkspaceError as error:
+        return 1, [str(error)]
+    if not paths.workspace:
+        return 0, [paths.note,
+                   "No workspace was made: your files are still in the old places. "
+                   "Once you have moved them, run this again (or start the dashboard) "
+                   "and it makes the workspace."]
+    report = prepare(paths)
+    lines = []
+    if paths.source == "settings":
+        lines.append(f"Using the workspace chosen in Settings, saved in {paths.host_settings}.")
+    if report["seeded"]:
+        lines.append("Copied into patches/: " + ", ".join(report["seeded"]) + ".")
+    if report["message"]:
+        lines.append(report["message"])
+    if paths.leftover:
+        lines.append(paths.leftover)
+    lines.append(f"Your workspace is {paths.workspace}")
+    lines.append("It holds your projects, patches, assets and this host's own files. "
+                 "Settings -> Workspace -> Open in Finder opens it.")
+    return 0, lines
+
+
+def main(argv=None):
+    """`python dashboard/workspace.py prepare`: make the default workspace, or
+    say why not. Used by install-dashboard.sh."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv != ["prepare"]:
+        print("usage: workspace.py prepare", file=sys.stderr)
+        return 2
+    status, lines = install_report()
+    print("\n".join(lines))
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

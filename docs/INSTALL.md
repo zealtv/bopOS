@@ -272,6 +272,10 @@ Reboot the device. On the dashboard machine (see
 ~/.venvs/bopos/bin/python dashboard/server.py --host 0.0.0.0
 ```
 
+The dashboard machine's `./install-dashboard.sh` also makes its workspace,
+`workspace/` in the bopOS folder, where your projects, patches and assets live;
+see [the dashboard's Workspace section](../dashboard/README.md#workspace).
+
 Open the dashboard at this machine's LAN address (`./run.sh` prints it), or at
 `localhost` on the dashboard machine itself. `--host 0.0.0.0` is what the server
 *binds* to, not an address to browse to.

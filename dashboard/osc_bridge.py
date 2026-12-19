@@ -22,6 +22,7 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if REPO_DIR not in sys.path:
     sys.path.insert(0, REPO_DIR)
 from python import manifest as patch_manifest
+from python import udp_datagram
 from python import wifi_config
 from python import io_protocol
 from python.paramgen import ParamGrammarError, parse_message
@@ -450,9 +451,9 @@ class OSCBridge:
             pass
 
     def _send_to(self, address, args, destination, route):
+        packet = self._datagram(address, args)
         try:
-            self._sender_for(destination).sendto(
-                self._datagram(address, args), destination)
+            udp_datagram.sendto(self._sender_for(destination), packet, destination, address)
         except OSError as error:
             if not self._is_loopback_destination(destination):
                 self._refresh_lan_sender()

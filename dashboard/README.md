@@ -170,8 +170,9 @@ The dashboard keeps your working files in one folder, the **workspace**:
 `projects/`, `patches/`, `assets/` and a `host` folder (the device registry
 `devices.json`, `current-project`, `performance.json` and saved Wi-Fi
 passphrases). By default it is `workspace/` inside the bopOS folder, which Git
-ignores and releases never include; the first start makes it, copies
-`demo-pd` and `demo-sc` into its `patches/`, and nothing in it is tracked.
+ignores and releases never include; `./install-dashboard.sh` makes it (and
+every start checks it), copies `demo-pd` and `demo-sc` into its `patches/`, and
+nothing in it is tracked.
 `--workspace <folder>` uses another folder for one run. **Settings →
 Workspace** shows where each folder is and how much it holds.
 

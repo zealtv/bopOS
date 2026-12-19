@@ -273,9 +273,15 @@ function renderAssets() {
       }` : ""
       }`;
   $("#asset-feedback").textContent = assetFeedback;
-  catalog.innerHTML = distribution.assets.length
-    ? distribution.assets.map((item) => (all ? assetFleetRow(fleet, item) : assetCatalogRow(device, item))).join("")
-    : '<p class="empty">No asset slots in the host catalog.</p>';
+  // Every device message runs this, many times a second with a fleet online
+  // and more while a transfer runs. Rebuilding rows that would come out the
+  // same drops hover and a half-made click, so draw only what changed.
+  drawAssetHtml(
+    catalog,
+    distribution.assets.length
+      ? distribution.assets.map((item) => (all ? assetFleetRow(fleet, item) : assetCatalogRow(device, item))).join("")
+      : '<p class="empty">No asset slots in the host catalog.</p>',
+  );
   const hostNames = new Set(distribution.assets.map((item) => item.name));
   const extraItems = device && Array.isArray(device.assets) ? device.assets.filter((item) => !hostNames.has(item.name)) : [];
   const inventoryBanner = all
@@ -301,7 +307,7 @@ function renderAssets() {
       device.assets_quarantine.length === 1 ? "y was" : "ies were"
       } excluded.</p>`
     : "";
-  extras.innerHTML = `${inventoryBanner}${quarantine}${
+  drawAssetHtml(extras, `${inventoryBanner}${quarantine}${
     extraItems.length
       ? [
           `<div class="asset-extras-heading"><h3>Device-only slots</h3>`,
@@ -309,7 +315,7 @@ function renderAssets() {
           `</div>${extraItems.map((item) => assetExtraRow(device, item)).join("")}`,
         ].join("")
       : ""
-  }`;
+  }`);
   document.querySelectorAll("#tab-assets [data-asset-action]").forEach(
     (button) =>
       (button.onclick = () => {
@@ -350,9 +356,20 @@ function renderAssets() {
     $("#asset-feedback").textContent = assetFeedback;
     ws.send("refresh_distribution", {});
   };
+  // Carry focus across a rebuild without scrolling to it: the operator may
+  // have scrolled away from the button they last pressed, and a scrolling
+  // focus() pulled the page back to that row on every heartbeat (2026-12-19).
+  if (active?.isConnected) return;
   if (focusSlot && focusAction)
-    document.querySelector(`#tab-assets [data-slot="${CSS.escape(focusSlot)}"] [data-asset-action="${CSS.escape(focusAction)}"]`)?.focus();
-  else if (focusRefresh) $("#asset-refresh").focus();
+    document
+      .querySelector(`#tab-assets [data-slot="${CSS.escape(focusSlot)}"] [data-asset-action="${CSS.escape(focusAction)}"]`)
+      ?.focus({ preventScroll: true });
+  else if (focusRefresh) $("#asset-refresh").focus({ preventScroll: true });
+}
+function drawAssetHtml(element, html) {
+  if (element._assetHtml === html) return;
+  element.innerHTML = html;
+  element._assetHtml = html;
 }
 
 // The send queue: devices an asset slot is going to, a few at a time. The host
@@ -445,7 +462,7 @@ function renderAssetSend() {
       if (row) row.el.replaceWith(el);
       row = { el, html };
       assetJobRows.set(job.id, row);
-      if (refocus && retry) retry.focus();
+      if (refocus && retry) retry.focus({ preventScroll: true });
     }
     const expected = previous ? previous.nextElementSibling : list.firstElementChild;
     if (row.el !== expected) list.insertBefore(row.el, expected);

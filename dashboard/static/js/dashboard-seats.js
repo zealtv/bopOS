@@ -258,7 +258,7 @@ function renderGroups() {
       }
     };
     if (restoreFilterFocus) {
-      memberFilter.focus();
+      memberFilter.focus({ preventScroll: true });
       if (filterSelection.every((value) => value !== null)) memberFilter.setSelectionRange(...filterSelection);
     }
   }
@@ -525,6 +525,8 @@ function renderSeatDetail() {
   const groupSync = binding?.group_sync?.status;
   const choiceRevoking = !!devices.find((device) => device.uid === bindingChoice)?.revoking_assignment;
   const elementLimit = (seat.positions || []).length >= 2;
+  // Keyboard focus on one of the panel's buttons survives the redraw.
+  const focusId = panel.contains(active) && active.id ? active.id : null;
   panel.innerHTML = [
     `<div class="seat-inspector-section"><h3>Seat workspace</h3>
     <div class="assign">`,
@@ -578,6 +580,7 @@ function renderSeatDetail() {
       }</div>`,
     `</div>`,
   ].join("");
+  if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
   const savePositions = (positionsValue) => {
     seat.positions = positionsValue;
     ws.send("update_seat", { id: seat.id, positions: positionsValue });

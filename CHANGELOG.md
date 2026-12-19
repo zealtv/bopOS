@@ -3,8 +3,35 @@
 One entry per release, newest first. Each entry names the compatibility facts
 for that release: the OSC contract version, the provision level and the
 project storage schema. Releases with the same major number interoperate in
-one fleet subject to the compatibility exceptions recorded below. See
+one fleet, dashboard first (update the dashboard before or with the devices),
+subject to the compatibility exceptions recorded below. See
 [docs/releasing.md](docs/releasing.md) for the cycle.
+
+## v1.3.3 (2026-12-20): contract 1.28 · provision level 2 · schema 1
+
+- **The installer makes the workspace.** `./install-dashboard.sh` now
+  creates the dashboard's workspace (`projects`, `patches` with `demo-pd`
+  and `demo-sc`, `assets`, `host`) and says where it is, instead of leaving
+  it to the dashboard's first start.
+- **The Assets tab keeps its scroll position.** With a fleet online, the
+  page no longer jumps back to the device picker or the last-clicked button
+  on each heartbeat.
+- **Seats keep their focus and their names.** The Seats list, Device roster
+  and Seat panel keep keyboard focus across the dashboard's redraws, and a
+  seat name typed in the list is stored whole (it was being cut to its first
+  letter).
+- **Large patch manifests reach the editor.** The editor's audition sends a
+  patch's `bopos.patch.json` compacted, so a manifest that's too big for one
+  datagram on macOS when indented (`net.inet.udp.maxdgram`, 9,216 bytes by
+  default) still fits. A message that won't fit now says how big it is and
+  what limit it hit, instead of `Message too long`. Saved manifests keep
+  their indentation.
+- **Version numbers.** [docs/releasing.md](docs/releasing.md) now sets out
+  how versions are chosen: dashboard first, new features ship off, a changed
+  default is a major unless existing installations keep the old behaviour,
+  and changes that touch a device's operating system are flagged and checked
+  on hardware.
+- No change to the devices, the OSC contract or file formats.
 
 ## v1.3.2 (2026-12-18): contract 1.28 · provision level 2 · schema 1
 

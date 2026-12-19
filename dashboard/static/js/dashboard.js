@@ -204,6 +204,19 @@ function sortDevices(devices, seats) {
       String(a.uid).localeCompare(String(b.uid)),
   );
 }
+// Redraw a list that fleet traffic re-renders many times a second: skip a
+// redraw that would change nothing, and give focus back to the same control
+// (`key` names it inside `container`) without scrolling to it, since the
+// operator may have scrolled away from it.
+function redrawKeepingFocus(container, html, key) {
+  if (container._drawnHtml === html && container.firstChild === container._drawnFirst) return;
+  const active = container.contains(document.activeElement) ? document.activeElement : null;
+  const target = active ? key(active) : null;
+  container.innerHTML = html;
+  container._drawnHtml = html;
+  container._drawnFirst = container.firstChild;
+  if (target) container.querySelector(target)?.focus({ preventScroll: true });
+}
 function render() {
   $("#project-bar-project").textContent = installation.project || "—";
   $("#project-bar-site").textContent = installation.current_site || "—";
@@ -223,7 +236,13 @@ function render() {
     if (deviceFilter === "bound" || deviceFilter === "unbound") return bound.has(device.uid) === (deviceFilter === "bound");
     return true;
   });
-  $("#assigned").innerHTML = seats.map(seatRow).join("") || '<p class="dim">No seats</p>';
+  // Every device message lands here. A seat name being typed in the list
+  // holds the list as it is: a redraw replaced the input, so the edit and
+  // its focus were lost on the next heartbeat (2026-12-19 scan).
+  const assigned = $("#assigned");
+  if (!(assigned.contains(document.activeElement) && document.activeElement.matches("input[data-seat-name]")))
+    redrawKeepingFocus(assigned, seats.map(seatRow).join("") || '<p class="dim">No seats</p>', (active) =>
+      active.matches(".seat-row[data-seat-id]") ? `.seat-row[data-seat-id="${CSS.escape(active.dataset.seatId)}"]` : null);
   const rosterFilter = $("#seat-roster-filter");
   if (rosterFilter && document.activeElement !== rosterFilter) rosterFilter.value = seatRosterFilter;
   const applyRosterFilter = () => {
@@ -239,7 +258,8 @@ function render() {
   };
   if (rosterFilter) rosterFilter.oninput = applyRosterFilter;
   applyRosterFilter();
-  $("#device-roster").innerHTML =
+  redrawKeepingFocus(
+    $("#device-roster"),
     visible
       .map((device) =>
         row(
@@ -247,7 +267,9 @@ function render() {
           seats.find((seat) => seat.bound === device.uid),
         ),
       )
-      .join("") || '<p class="dim">No matching devices</p>';
+      .join("") || '<p class="dim">No matching devices</p>',
+    (active) => (active.matches(".device-row[data-uid]") ? `.device-row[data-uid="${CSS.escape(active.dataset.uid)}"]` : null),
+  );
   window.WifiNetworks?.status();
   document.querySelectorAll(".seat-row").forEach((el) => {
     el.onclick = (event) => {
@@ -261,7 +283,15 @@ function render() {
       if (!event.target.closest("input")) Spatial.showOnMap(Number(el.dataset.seatId));
     };
     const input = el.querySelector("[data-seat-name]");
-    input.onchange = () => ws.send("update_seat", { id: Number(el.dataset.seatId), name: input.value });
+    // A commit (Enter or blur) ends the edit, so the list held for it catches
+    // up. The redraw cache is dropped too: a cleared "Seat N" draws as the
+    // same markup, and the empty box would otherwise stay.
+    input.onchange = () => {
+      ws.send("update_seat", { id: Number(el.dataset.seatId), name: input.value });
+      assigned._drawnHtml = null;
+      input.blur();
+    };
+    input.onblur = () => render();
   });
   // The dot sits inside the row's button, so it stops the click before the
   // row selects; keyboard users have Identify in the device's Actions.

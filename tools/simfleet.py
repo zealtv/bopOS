@@ -53,6 +53,7 @@ DEFAULT_MANIFEST_PATH = os.path.join(REPO_DIR, "patches", "demo-pd", "bopos.patc
 sys.path.append(os.path.join(REPO_DIR, "python"))
 import identity  # noqa: E402
 import manifest as patch_manifest  # noqa: E402
+import udp_datagram  # noqa: E402
 import pointfield  # noqa: E402
 import groups as group_protocol  # noqa: E402
 import paramgen  # noqa: E402
@@ -1259,8 +1260,13 @@ class SimFleet:
             elif member == "params":
                 builder = osc_message_builder.OscMessageBuilder(address="/os/params")
                 if self.manifest_text is not None:
-                    builder.add_arg(self.manifest_text, arg_type="s")
-                self.sock.sendto(builder.build().dgram, (source[0], self.args.report_port))
+                    # Compact on the wire, as the editor's audition does, so a
+                    # manifest that fits a Mac's send limit fits here too.
+                    builder.add_arg(udp_datagram.compact_json(self.manifest_text),
+                                    arg_type="s")
+                udp_datagram.sendto(self.sock, builder.build().dgram,
+                                    (source[0], self.args.report_port),
+                                    "/os/params reply (the patch manifest)")
             elif member == "patches":
                 self.send_patch_list(device, source)
             elif member == "assets":

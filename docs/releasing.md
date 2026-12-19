@@ -30,27 +30,66 @@ decided on 2026-11-12.
 
 Numbering starts at **1.0.0**. **The major number means fleet compatibility:** a
 dashboard and nodes on the same major interoperate, whatever their minor and
-patch.
+patch, **as long as the dashboard is at least as new as the nodes**
+([Dashboard first](#dashboard-first)).
 
-- **Major**: any change that would break a fleet running mixed releases.
+- **Major**: any change that would break a fleet running mixed releases
+  within that promise, or change how a running installation behaves.
   - An incompatible change to the [OSC contract](OSC-CONTRACT.md): removing
-    or changing the meaning of a message, field or port that an older node or
-    dashboard relies on.
+    or changing the meaning of a message, field or port that an older node
+    relies on.
   - Project or show files that older dashboards of the same major can't open.
   - An update that a device's existing `bash/update.sh` can't apply by
     itself. For example, it needs a fresh install, a re-flash or hands on
     the device.
+  - A changed default that alters what an existing installation does once it
+    updates, with no action from its operator ([Defaults](#defaults)).
 - **Minor**: additive features. New messages or fields that older peers can
-  ignore, additive contract amendments, new dashboard capabilities, and
-  provisioning changes that `update.sh` applies by itself (the provision-level
-  check).
+  ignore, additive contract amendments, new dashboard capabilities, new
+  features that ship off by default, and provisioning changes that
+  `update.sh` applies by itself (the provision-level check).
 - **Patch**: fixes, with no change to the contract or file formats.
+
+**Bump the major rather than add an exception.** When a change would break a
+mixed fleet, it is a new major, not a minor with a compatibility note.
+Deprecate first where possible: a minor marks a message, field or file form as
+deprecated and keeps accepting it, and the next major removes it.
+
+### Dashboard first
+
+Within a major, a **newer dashboard works with older nodes**. An older
+dashboard with newer nodes isn't promised to work, so update the dashboard
+before, or together with, its devices. A fleet migrated device by device
+always has a dashboard at least as new as every node.
+
+### Defaults
+
+New features ship **off by default**, so updating never changes what an
+installation does until its operator turns them on. Changing an existing
+default, or turning a feature on by default, is a **major**, unless the
+release keeps the old behaviour for existing installations (for example, the
+new default applies only to new projects or new installs). Then it is a minor,
+and its CHANGELOG entry carries a **Behaviour change** line saying what
+changes, for whom, and how to keep the old behaviour.
+
+### Changes that touch the operating system
+
+A provisioning change that `update.sh` applies by itself is still a minor. But
+when it changes a device's operating system (installs or removes a package,
+changes a system service or system configuration), its CHANGELOG entry says
+so in a **Touches the OS** line, and the release gets a hardware check on a
+real device before it is published.
+
+### Compatibility facts
 
 Each CHANGELOG entry records the compatibility facts alongside the framework
 version: the OSC contract version (`python/osc_contract.py`), the provision
 level (`systemd/provision-level`) and the project storage schema
-(`dashboard/state.py` `SCHEMA`). As of 2026-11-12 these read contract 1.26,
-provision level 1 and schema 1.
+(`dashboard/state.py` `SCHEMA`); the newest entry shows their current
+values. **Bundled components that must match across
+the fleet** are compatibility facts too: when bopOS ships one (for example an
+audio streaming external that the dashboard host and nodes must both run), its
+exact build goes in the compatibility line.
 
 ## Mixed fleets
 
@@ -58,12 +97,16 @@ A fleet is migrated deliberately, so some devices may run an older release for
 a while. A show fleet may stay on its release through a run while a test bench
 moves ahead. Releases must not assume every device is current:
 
-- A release within a major works alongside earlier releases of that major.
-  One exception was accepted on 2026-11-24 for v1.1.0: it drops the Wi-Fi
-  country from the status, so a v1.0.0 dashboard shows v1.1.0 devices as "no
-  Wi-Fi" and can't push them a list. Update the dashboard before or with the
-  devices.
-- **A `controls` manifest needs v1.1.0 nodes.** The v1.1.0 dashboard's changed
+- A release within a major works alongside earlier releases of that major,
+  dashboard first. Two exceptions were accepted in v1.1.0, before these
+  rules were written down. The first is in the direction that isn't promised
+  (an older dashboard with newer nodes). The second breaks the promised
+  direction, a newer dashboard's files on older nodes, and under these rules
+  would have been a major.
+- The first, accepted on 2026-11-24: v1.1.0 drops the Wi-Fi country from the
+  status, so a v1.0.0 dashboard shows v1.1.0 devices as "no Wi-Fi" and can't
+  push them a list. Update the dashboard before or with the devices.
+- The second: **a `controls` manifest needs v1.1.0 nodes.** The v1.1.0 dashboard's changed
   manifest saves write this form. A v1.0.0 node accepts it silently as having
   no declared parameters: `/p/*` messages pass to the engine raw, without
   fades, loops or LFOs, and static values are not kept for engine-ready replay.

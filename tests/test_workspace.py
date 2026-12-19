@@ -768,5 +768,85 @@ class OpenFolderTests(Temp):
             self.assertIsNone(workspace.opener())
 
 
+class InstallStepTests(CheckoutFixture):
+    """`install-dashboard.sh` makes the workspace by running `workspace.py prepare`.
+
+    The installer itself builds a venv and runs pip, so no test runs it; these
+    run the entry point it calls, as a script inside a fixture checkout (a copy
+    of workspace.py there, so the script's own folder is the checkout), and
+    check that the installer does call it."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copy(workspace.__file__, self.repo / "dashboard" / "workspace.py")
+
+    def prepare(self):
+        # No BOPOS_* overrides (the test runner sets them for this checkout) and
+        # no GIT_* variables: the fixture's own bopos.host.json and workspace/ apply.
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("GIT_", "BOPOS_"))}
+        return subprocess.run([sys.executable, "-I", str(self.repo / "dashboard" / "workspace.py"),
+                               "prepare"], cwd=self.root, env=env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def test_the_installer_calls_the_entry_point_through_the_venv(self):
+        installer = (Path(workspace.REPO_DIR) / "install-dashboard.sh").read_text()
+        self.assertIn('"$VENV/bin/python" "$SCRIPT_DIR/dashboard/workspace.py" prepare', installer)
+
+    def test_a_fresh_install_gets_the_four_folders_demos_link_and_says_where(self):
+        done = self.prepare()
+        ws = self.repo / "workspace"
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(sorted(p.name for p in ws.iterdir()), sorted([*FOLDERS, "pd"]))
+        self.assertEqual(sorted(p.name for p in (ws / "patches").iterdir()), sorted(workspace.DEMOS))
+        self.assertEqual(os.readlink(ws / "pd"), "../pd")
+        self.assertIn(f"Your workspace is {os.path.realpath(ws)}", done.stdout)
+        self.assertIn("Open in Finder", done.stdout.splitlines()[-1])
+
+    def test_running_it_again_changes_nothing(self):
+        self.prepare()
+        mine = self.repo / "workspace" / "patches" / "mine"
+        mine.mkdir()
+        done = self.prepare()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("Copied", done.stdout)
+        self.assertTrue(mine.is_dir())
+
+    def test_a_workspace_chosen_in_settings_is_used_and_named(self):
+        chosen = self.root / "elsewhere"
+        chosen.mkdir()
+        (self.repo / "bopos.host.json").write_text(json.dumps({"workspace": str(chosen)}))
+        done = self.prepare()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.repo / "workspace").exists())
+        self.assertEqual(sorted(p.name for p in chosen.iterdir()), sorted([*FOLDERS, "pd"]))
+        self.assertIn("chosen in Settings", done.stdout)
+        self.assertIn(f"Your workspace is {chosen}", done.stdout)
+
+    def test_a_chosen_workspace_that_is_missing_is_reported_and_nothing_is_made(self):
+        gone = self.root / "unplugged"
+        (self.repo / "bopos.host.json").write_text(json.dumps({"workspace": str(gone)}))
+        done = self.prepare()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(str(gone), done.stdout)
+        self.assertFalse(gone.exists())
+        self.assertFalse((self.repo / "workspace").exists())
+
+    def test_an_old_layout_install_gets_the_move_note_and_no_empty_workspace(self):
+        self.old_files()
+        done = self.prepare()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Using the old layout", done.stdout)
+        self.assertIn("mv ", done.stdout)
+        self.assertFalse((self.repo / "workspace").exists())
+
+    def test_any_other_argument_is_a_usage_error(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        done = subprocess.run([sys.executable, "-I", workspace.__file__, "nonsense"], cwd=self.root,
+                              env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("usage", done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

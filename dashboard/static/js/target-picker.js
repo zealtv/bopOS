@@ -356,20 +356,28 @@
 
     // A heartbeat re-render replaces the markup wholesale, which would otherwise
     // drop keyboard focus and scroll a long roster back to the top mid-choice.
+    // A render that would draw the same markup is skipped, and the focus a
+    // rebuild carries over must not scroll: the operator may have scrolled
+    // the page away from the chip they last clicked (the Assets tab snapped
+    // back to its picker on every heartbeat, 2026-12-19).
+    let drawn = null;
     function render() {
       if (!host) return;
       const built = base();
       resolve(built);
+      const html = markup({...built, id: id || "target", selection, open});
+      if (drawn && drawn.html === html && drawn.first === host.firstElementChild && drawn.first?.isConnected) return;
       const active = host.contains(document.activeElement) ? document.activeElement : null;
       const focused = active?.dataset?.targetToggle ?? active?.dataset?.targetRemove ?? null;
       const focusedKind = active?.dataset?.targetToggle != null ? "toggle" : "remove";
       const scrolled = host.querySelector(".target-picker-roster")?.scrollTop || 0;
       const onSummary = active?.matches("summary") && active.parentElement?.parentElement === host;
-      host.innerHTML = markup({...built, id: id || "target", selection, open});
+      host.innerHTML = html;
+      drawn = {html, first: host.firstElementChild};
       if (onSummary) host.querySelector(":scope > details > summary")?.focus({preventScroll: true});
       if (focused != null) {
         const attribute = focusedKind === "toggle" ? "data-target-toggle" : "data-target-remove";
-        host.querySelector(`[${attribute}="${CSS.escape(focused)}"]`)?.focus();
+        host.querySelector(`[${attribute}="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
       }
       const roster = host.querySelector(".target-picker-roster");
       if (roster && scrolled) roster.scrollTop = scrolled;

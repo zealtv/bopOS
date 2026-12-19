@@ -30,6 +30,7 @@ from pythonosc import osc_message, osc_message_builder
 REPO_DIR = os.path.realpath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(REPO_DIR, "python"))
 import manifest as patch_manifest  # noqa: E402
+import udp_datagram  # noqa: E402
 import identity  # noqa: E402
 import audition_geometry  # noqa: E402
 sys.path.append(os.path.join(REPO_DIR, "dashboard"))
@@ -359,7 +360,8 @@ class AuditionRig:
         builder = osc_message_builder.OscMessageBuilder(address=address)
         for value, tag in zip(values, tags):
             builder.add_arg(value, arg_type=tag)
-        self.sock.sendto(builder.build().dgram, (source[0], self.args.report_port))
+        udp_datagram.sendto(self.sock, builder.build().dgram,
+                            (source[0], self.args.report_port), f"{address} reply")
 
     def send_report(self, node, source):
         patch_dir, loaded = self._load_patch()
@@ -787,11 +789,14 @@ class AuditionRig:
             manifest_text = patch_manifest.raw(patch_dir)
             if manifest_text is None:
                 return
-            packet = osc_datagram("/os/params", manifest_text)
+            # Compact on the wire: one datagram must hold the whole manifest,
+            # and the saved file's indentation can be a third of its bytes.
+            packet = osc_datagram("/os/params", udp_datagram.compact_json(manifest_text))
             reply_host = source[0] if source is not None else self.args.target
             for node in self.nodes:
                 if matches(selector, node.device_id, getattr(node, "groups", ())):
-                    self.sock.sendto(packet, (reply_host, self.args.report_port))
+                    udp_datagram.sendto(self.sock, packet, (reply_host, self.args.report_port),
+                                        "/os/params reply (the patch manifest)")
             return
         if parts[1:] == ["os", "patches"]:
             packet = osc_datagram("/os/patches", json.dumps(
@@ -799,7 +804,8 @@ class AuditionRig:
             reply_host = source[0] if source is not None else self.args.target
             for node in self.nodes:
                 if matches(selector, node.device_id, getattr(node, "groups", ())):
-                    self.sock.sendto(packet, (reply_host, self.args.report_port))
+                    udp_datagram.sendto(self.sock, packet, (reply_host, self.args.report_port),
+                                        "/os/patches reply")
             return
         if parts[1:] == ["os", "identify"]:
             uid = str(message.params[0]) if message.params else None

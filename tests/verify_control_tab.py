@@ -530,12 +530,24 @@ def clock_skew_journey(browser, base_url):
 
         apply_fade()
         reference.wait_for_timeout(1200)
+        def fade_tracks(ref, row):
+            return (row is not None and row["automated"]
+                    and ref is not None
+                    and abs(row["value"] - ref["value"]) < .12)
+
         for step in range(2):
-            ref, seen = sample()
+            # Poll, don't read once: the host and the page each redraw on
+            # their own tick, so one read can catch one side a step ahead
+            # (it flaked 3 times in the v1.3.3 run, 2026-12-20). A page
+            # misreading the clock by 60 s stays wrong for the whole window.
+            deadline = time.monotonic() + 1.5
+            while True:
+                ref, seen = sample()
+                if all(fade_tracks(ref, row) for row in seen.values()) or time.monotonic() > deadline:
+                    break
+                reference.wait_for_timeout(100)
             for name, row in seen.items():
-                ok = (row is not None and row["automated"]
-                      and ref is not None
-                      and abs(row["value"] - ref["value"]) < .12)
+                ok = fade_tracks(ref, row)
                 check(f"{label}: {name} fade tracks the host "
                       f"(sample {step + 1})", ok, f"reference={ref} page={row}")
             reference.wait_for_timeout(1800)

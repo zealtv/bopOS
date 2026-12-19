@@ -6,6 +6,11 @@
 # the dashboard's Python dependencies into it, so a composer never has to touch
 # venvs or pip by hand. Idempotent: re-running just upgrades the packages.
 #
+# It also makes the workspace (workspace/ in this folder, or the one chosen in
+# Settings), where your projects, patches and assets live, by running the same
+# code the dashboard runs at start-up. An install that still keeps its files in
+# the old places gets the lines that move them instead.
+#
 # After this, start the dashboard with:  ./run.sh
 #
 # Override the venv location with:
@@ -50,6 +55,15 @@ echo "==> Installing dashboard dependencies"
 
 echo "==> Installing commit test gate"
 "$SCRIPT_DIR/tools/install-hooks.sh"
+
+# The dashboard's own code makes the workspace, so the folders, demos and pd
+# link match what a start-up makes. A problem here (a chosen drive that isn't
+# plugged in) is reported without failing the install: the dashboard says the
+# same when it starts.
+echo "==> Preparing the workspace"
+if ! "$VENV/bin/python" "$SCRIPT_DIR/dashboard/workspace.py" prepare; then
+    echo "The workspace was not made (see above); the rest of the install is done." >&2
+fi
 
 echo
 echo "Done. Start the dashboard with:  ./run.sh"

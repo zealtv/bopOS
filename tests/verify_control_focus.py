@@ -176,15 +176,19 @@ def tab_to(page, selector, start=None):
     return False
 
 
-def focus_survives_render(page, label, selector, start=None):
+def focus_survives_render(page, label, selector, start=None, change=None):
     """Tab to `selector`, wait for a render to replace that very node, and
-    check that focus is on the replacement."""
+    check that focus is on the replacement. `change` is page script that
+    makes the markup really change, for a control whose renderer skips a
+    redraw that would change nothing (the target picker)."""
     reached = tab_to(page, selector, start)
     check(f"{label}: reachable by Tab", reached)
     if not reached:
         return
     index = page.evaluate(FOCUSED_INDEX, selector)
     page.evaluate(MARK, [selector, index])
+    if change:
+        page.evaluate(change)
     replaced = wait_until(page, REPLACED, [selector, index])
     check(f"{label}: a render replaced the focused control", replaced,
           "the render never ran: something is holding it off")
@@ -204,7 +208,10 @@ def card_journey(page, card, label, start, head=None, commands=None):
     focus_survives_render(page, f"{label} branch disclosure", f"{card} details.live-param-branch > summary", start)
     focus_survives_render(page, f"{label} overflow summary", f"{card} .live-card-overflow > summary", start)
     if head:
-        focus_survives_render(page, f"{label} head disclosure", head, start)
+        # The picker redraws only when its markup changes; renaming the other
+        # Seat changes its chip's label.
+        focus_survives_render(page, f"{label} head disclosure", head, start,
+                              change="() => ws.send('update_seat', {id: 2, name: `Sparks ${Date.now() % 1000}`})")
     if commands:
         focus_survives_render(page, f"{label} command disclosure", commands, start)
     # Send all lives inside the overflow menu; open it by keyboard first.

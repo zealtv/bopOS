@@ -15,7 +15,6 @@ Copyright © 2026 Robert Scott Jarvis. All rights reserved except as granted bel
 
 **3. Paid use.** Every other use needs a commercial licence at the current rates published at github.com/zealtv/bopos/blob/main/licensing/RATES.md, arranged before first public use, or within 30 days if a free project's income unexpectedly passes the threshold. Hiring out equipment running bopOS, or operating it for others as a paid service, always needs a licence, whatever the project's size. The rate that applies is the one current when you arrange the licence.
 
-
 There are no licence keys; this works on trust. Unsure? Ask [bob@zeal.co](mailto:bob@zeal.co).
 
 **4. Good causes.** If your use is not free under section 2 but is for a good cause, such as community, education, health or social-benefit work, email [bob@zeal.co](mailto:bob@zeal.co). I am happy to give free or reduced licences for good causes, but you need to ask first; it is not automatic.

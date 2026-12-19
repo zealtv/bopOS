@@ -27,6 +27,12 @@ for you. Then `./run.sh` starts the dashboard (it stands in for the
 `server.py` command in step 2 — add a simulated fleet in a second terminal as
 below).
 
+`install-dashboard.sh` also makes your **workspace**, `workspace/` inside the
+bopOS folder: the place for your projects, patches and assets, with the two demo
+patches already in `patches/`. It prints where it is, and **Settings →
+Workspace → Open in Finder** opens it. See
+[the dashboard's Workspace section](../dashboard/README.md#workspace).
+
 ## 2. Start the dashboard and a simulated fleet
 
 Two terminals, both from the repo root.
