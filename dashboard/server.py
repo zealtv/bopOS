@@ -36,6 +36,7 @@ from asset_queue import AssetQueue, clean_concurrency
 from editor_input import EditorInput
 from osc_input import OSCInput
 from oscquery_server import OSCQueryServer
+import time_server
 from python.paramgen import ParamGrammarError, parse_message
 from ws_handlers import PATCH_NAME_RE as NAME_RE, WS_HANDLERS, WSHandlers
 
@@ -292,6 +293,11 @@ class Dashboard(WSHandlers):
         self.pd_link = workspace_paths.prepare(self.workspace_paths)
         if self.pd_link and self.pd_link["message"]:
             log.warning(self.pd_link["message"])
+        # Settings → Time server, kept in the host settings file: it belongs
+        # to this machine (its clock and its UDP port), not to the workspace,
+        # which can move to another host on a drive.
+        self.time_server = time_server.TimeServer(self.read_time_server_settings())
+        self.time_server_lock = asyncio.Lock()
 
     async def catalog(self):
         return await asyncio.to_thread(distribution_catalog,
@@ -305,6 +311,10 @@ class Dashboard(WSHandlers):
             self.osc.close()
             raise
         await self.start_oscquery()
+        # With serving off this binds nothing; a port it can't bind costs
+        # the time server, never the dashboard.
+        await asyncio.to_thread(self.time_server.apply)
+        self.spawn(self.steer_smooth_clock())
         self.osc.send_audition_listener()
         self.spawn(self.offline_sweep())
         self.spawn(self.asset_queue.run())
@@ -329,9 +339,32 @@ class Dashboard(WSHandlers):
         task.add_done_callback(self.tasks.discard)
         return task
 
+    async def steer_smooth_clock(self):
+        """Steer Smooth clock toward wall time once a second, served or not,
+        so the gap Settings shows is the one a client would get."""
+        while True:
+            try:
+                self.time_server.tick()
+            except Exception:
+                logging.getLogger("bopos.dashboard").exception("smooth clock update failed")
+            await asyncio.sleep(time_server.UPDATE_S)
+
+    def read_time_server_settings(self):
+        try:
+            document = workspace_paths.read_host_settings(self.workspace_paths.host_settings)
+        except workspace_paths.WorkspaceError as error:
+            logging.getLogger("bopos.dashboard").error("Time server settings: %s", error)
+            document = {}
+        return time_server.settings_from(document)
+
     async def stop(self):
         if getattr(self, "osc_input", None):
             self.osc_input.close()
+        try:
+            if getattr(self, "time_server", None):
+                await asyncio.to_thread(self.time_server.close)
+        except Exception:
+            logging.getLogger("bopos.dashboard").exception("time server cleanup failed")
         try:
             if getattr(self, "oscquery", None):
                 await self.oscquery.close()
@@ -1113,6 +1146,7 @@ class Dashboard(WSHandlers):
         public["osc_input"] = self.osc_input.snapshot()
         public["osc_input"]["oscquery_port"] = self.oscquery.port if self.oscquery.bound else None
         public["osc_input"]["oscquery_name"] = self.oscquery.advertised_name
+        public["time_server"] = self.time_server.snapshot()
         public["performance"] = self.state.performance
         public["io_types"] = io_catalog.descriptions()
         public["wifi_secret_ssids"] = sorted(self.wifi_secrets.values)

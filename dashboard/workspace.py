@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 HOST_SETTINGS_NAME = "bopos.host.json"
@@ -42,6 +43,10 @@ FOLDERS = ("projects", "patches", "assets", "host")
 DEMOS = ("demo-pd", "demo-sc")
 # Host files the old layout kept in dashboard/.
 OLD_HOST_FILES = ("devices.json", "performance.json", "current-project", "state")
+# Both host-settings writers read, change and rewrite the whole file; one
+# lock keeps a write of the workspace and of another setting from losing
+# each other's change.
+HOST_SETTINGS_LOCK = threading.Lock()
 FLAGS = {"projects": "--projects-dir", "patches": "--patches-dir",
          "assets": "--assets-dir", "host": "--data-dir"}
 
@@ -94,15 +99,33 @@ def write_host_settings(path, workspace, today=None):
     """Save `workspace` (an absolute path, or None for the checkout) in the host
     settings file, keeping its other keys. Atomic: a reader sees the old file or
     the new one."""
-    document = read_host_settings(path)
-    if workspace is None:
-        document.pop("workspace", None)
-        document.pop("chosen", None)
-    else:
-        if not os.path.isabs(workspace):
-            raise ValueError("The workspace must be an absolute path.")
-        document["workspace"] = workspace
-        document["chosen"] = (today or datetime.date.today()).isoformat()
+    if workspace is not None and not os.path.isabs(workspace):
+        raise ValueError("The workspace must be an absolute path.")
+    with HOST_SETTINGS_LOCK:
+        document = read_host_settings(path)
+        if workspace is None:
+            document.pop("workspace", None)
+            document.pop("chosen", None)
+        else:
+            document["workspace"] = workspace
+            document["chosen"] = (today or datetime.date.today()).isoformat()
+        return save_host_settings(path, document)
+
+
+def write_host_setting(path, key, value):
+    """Save one other host-level setting (`key` is never `workspace` or
+    `chosen`) in the host settings file, keeping its other keys."""
+    if key in ("workspace", "chosen"):
+        raise ValueError("Use write_host_settings for the workspace.")
+    with HOST_SETTINGS_LOCK:
+        document = read_host_settings(path)
+        document[key] = value
+        return save_host_settings(path, document)
+
+
+def save_host_settings(path, document):
+    """Write the whole host settings document. Atomic: a reader sees the old
+    file or the new one."""
     directory = os.path.dirname(os.path.abspath(path))
     handle, temp = tempfile.mkstemp(prefix=".bopos.host.", suffix=".json", dir=directory)
     try:

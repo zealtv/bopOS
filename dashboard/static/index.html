@@ -626,6 +626,30 @@
             </div>
           </dl>
         </section>
+        <section id="settings-time-panel" aria-labelledby="settings-time-title">
+          <div class="section-head"
+            ><div><h3 id="settings-time-title">Time server</h3
+              ><p class="dim">Serves this host's clock over NTP, so nodes running chrony can follow it on a network with no internet.</p></div></div
+          >
+          <dl class="settings-facts">
+            <div class="settings-fact settings-time-serve">
+              <dt><label for="time-serve">Serve time</label></dt>
+              <dd><input id="time-serve" type="checkbox" /><small id="time-status" class="dim">off</small></dd>
+            </div>
+            <div class="settings-fact settings-time-port">
+              <dt><label for="time-port">Port</label></dt>
+              <dd><input id="time-port" type="number" min="1" max="65535" step="1" value="123" data-integer="true" /><small class="dim">UDP; NTP's standard port is 123</small></dd>
+            </div>
+            <div class="settings-fact settings-time-smooth">
+              <dt><label for="time-smooth">Smooth clock</label></dt>
+              <dd><input id="time-smooth" type="checkbox" checked /><small id="time-smooth-note" class="dim">serves the dashboard's own clock, which follows wall time at up to 500 ppm and never jumps</small></dd>
+            </div>
+            <div class="settings-fact settings-time-gap">
+              <dt>Gap to wall time</dt>
+              <dd><strong id="time-gap">—</strong><small id="time-gap-note" class="dim"></small></dd>
+            </div>
+          </dl>
+        </section>
       </section>
       <section id="tab-show" class="tab-panel show-tab" role="tabpanel" aria-labelledby="tab-button-show" data-tab-panel="show"
         ><div id="show-root"></div

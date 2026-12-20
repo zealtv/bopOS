@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -608,6 +609,29 @@ class HostSettingsTests(Temp):
         workspace.write_host_settings(str(self.settings), None)
         self.assertEqual(json.loads(self.settings.read_text()), {"later": 1})
         self.assertEqual(self.resolve().source, "default")
+
+    def test_the_workspace_and_another_setting_written_together_both_survive(self):
+        # Review L3: both writers read, change and rewrite the whole file.
+        import threading
+        self.settings.write_text(json.dumps({"later": 1}))
+        target = str(self.root / "Show SSD" / "workspace")
+        real_read = workspace.read_host_settings
+
+        def slow_read(path):
+            document = real_read(path)
+            time.sleep(0.1)                      # both writers inside the read-modify-write
+            return document
+        with mock.patch.object(workspace, "read_host_settings", slow_read):
+            writers = [threading.Thread(target=workspace.write_host_settings, args=(str(self.settings), target)),
+                       threading.Thread(target=workspace.write_host_setting,
+                                        args=(str(self.settings), "time_server", {"serve": True}))]
+            for writer in writers:
+                writer.start()
+            for writer in writers:
+                writer.join()
+        document = json.loads(self.settings.read_text())
+        self.assertEqual((document.get("workspace"), document.get("time_server"), document.get("later")),
+                         (target, {"serve": True}, 1))
 
     def test_write_refuses_a_relative_path_and_leaves_the_file(self):
         self.settings.write_text(json.dumps({"workspace": "/old"}))

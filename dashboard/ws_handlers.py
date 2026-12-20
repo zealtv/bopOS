@@ -13,6 +13,7 @@ import device_aliases
 import live_params
 import points
 import show_model
+import time_server
 import workspace as workspace_paths
 from state import FACILITATOR_COMMANDS
 from python import identity, io_protocol, performance_mode, wifi_config
@@ -94,6 +95,59 @@ class WSHandlers:
                                     client.host if client else None)
         except (workspace_paths.WorkspaceError, OSError) as error:
             await self.ws_error(ws, str(error))
+
+    @ws_handler("time_server_status")
+    async def _ws_time_server_status(self, kind, data, ws):
+        """The time server's live state (Smooth clock's gap), to the asking
+        page only: Settings asks once a second while it shows."""
+        if ws is not None:
+            await ws.send_json({"type": "time_server_status", "data": self.time_server.snapshot()})
+
+    @ws_handler("set_time_server")
+    async def _ws_set_time_server(self, kind, data, ws):
+        """Settings → Time server: serve on or off, the UDP port and Smooth
+        clock. Saved in the host settings file, then applied; a port that
+        can't be bound is reported in the section, and the setting stays as
+        chosen."""
+        changes = {}
+        for key, label in (("serve", "Serve time"), ("smooth", "Smooth clock")):
+            if key in data:
+                if not isinstance(data[key], bool):
+                    await self.ws_error(ws, f"{label} must be on or off.")
+                    return
+                changes[key] = data[key]
+        if "port" in data:
+            if not time_server.valid_port(data["port"]):
+                await self.ws_error(ws, "The time server port must be a whole number from 1 to 65535.")
+                return
+            changes["port"] = data["port"]
+        # One change at a time: two pages' messages in flight would otherwise
+        # each copy the settings before the other saved, and one change would
+        # vanish (review L3).
+        async with self.time_server_lock:
+            settings = {**self.time_server.settings, **changes}
+            if settings != self.time_server.settings:
+                try:
+                    await asyncio.to_thread(workspace_paths.write_host_setting,
+                                            self.workspace_paths.host_settings,
+                                            time_server.SETTINGS_KEY, settings)
+                except (workspace_paths.WorkspaceError, OSError) as error:
+                    await self.ws_error(ws, f"Could not save the time server setting: {error}")
+                    return
+                rebind = any(settings[key] != self.time_server.settings[key] for key in ("serve", "port"))
+                turned_on = settings["serve"] and not self.time_server.settings["serve"]
+                self.time_server.settings = settings
+                self.time_server.apply_clock()
+                if turned_on:
+                    # Only off → on: a port change or a bind retry keeps the
+                    # clock that clients may already follow (review M3).
+                    self.time_server.renew_clock()
+                if rebind:
+                    await asyncio.to_thread(self.time_server.apply)
+            elif self.time_server.error:
+                # The same choice again retries a port that couldn't be bound.
+                await asyncio.to_thread(self.time_server.apply)
+        await self.broadcast("state")
 
     @ws_handler("capture_selection")
     async def _ws_capture_selection(self, kind, data, ws):

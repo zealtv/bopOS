@@ -15,12 +15,15 @@
 .settings-theme{align-items:center}
 #theme-select{height:24px;min-height:24px;margin-block:-3px;border:1px solid var(--control-line);border-radius:var(--radius-control);background:var(--input);color:var(--text);padding:1px 24px 1px 8px;font:inherit;font-size:13px}
 
-#settings-workspace-panel,#settings-event-panel{margin-top:var(--space-6)}
+#settings-workspace-panel,#settings-event-panel,#settings-time-panel{margin-top:var(--space-6)}
 .settings-workspace-location{align-items:center}
 .settings-fact code{overflow-wrap:anywhere}
 .settings-workspace-folder code{min-width:84px}
-.settings-event-lead{align-items:center}
-#event-lead-ms{width:76px;min-height:var(--row-h);padding:var(--pad-control);border:1px solid var(--control-line);border-radius:var(--radius-control);background:var(--input);color:var(--text);font:inherit;font-size:13px;font-variant-numeric:tabular-nums}
+.settings-event-lead,.settings-time-serve,.settings-time-port,.settings-time-smooth{align-items:center}
+#event-lead-ms,#time-port{width:76px;min-height:var(--row-h);padding:var(--pad-control);border:1px solid var(--control-line);border-radius:var(--radius-control);background:var(--input);color:var(--text);font:inherit;font-size:13px;font-variant-numeric:tabular-nums}
 
 /* Open in Finder sits beside the Workspace heading; keep its label on one line. */
 #settings-workspace-open { flex: none; white-space: nowrap; }
+
+/* Time server: a failed bind reads as a warning beside the switch. */
+#time-status[data-status="error"]{color:var(--amber)}

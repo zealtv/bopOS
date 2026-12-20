@@ -7,6 +7,24 @@ one fleet, dashboard first (update the dashboard before or with the devices),
 subject to the compatibility exceptions recorded below. See
 [docs/releasing.md](docs/releasing.md) for the cycle.
 
+## v1.4.0 (2026-12-20): contract 1.29 · provision level 2 · schema 1
+
+- **The dashboard can serve time.** A new Settings → Time server section
+  lets the dashboard answer NTP requests with its host's time, so devices
+  running an NTP client such as chrony can keep their clocks with the
+  dashboard's on a network with no internet. **Off by default:** until an
+  operator turns it on, nothing listens and nothing changes. It uses UDP
+  123 unless Settings names another port, and says so in the section if
+  that port can't be used. The choice is kept per host, not per workspace.
+- **Smooth clock** (on by default, and only in effect while serving): the
+  time served comes from a clock of the dashboard's own that eases toward
+  the host's clock by at most 500 ppm instead of jumping when the host's
+  clock is corrected, and starts at the host's time whenever serving is
+  turned on. Settings shows how far it is from the host's clock. With it
+  off, the host's clock is served unchanged.
+- **OSC contract 1.29** adds the time service (§4.4) and its port. No OSC
+  message, device or engine changes; devices need no update.
+
 ## v1.3.4 (2026-12-20): contract 1.28 · provision level 2 · schema 1
 
 - **The public test run passes again.** Two tests failed in the public

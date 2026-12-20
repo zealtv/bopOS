@@ -82,9 +82,10 @@ def check_resting(page, workspace):
     assert link == f"pd → {os.path.join(ROOT, 'pd')}", link
     note = page.inner_text("#settings-workspace-link-note")
     assert note == "linked to this bopOS folder", note
-    # The section sits between Dashboard and Event lead.
+    # The section sits between Dashboard and Event lead; Time server follows.
     order = page.evaluate("""() => [...document.querySelectorAll('#tab-settings > section')].map((s) => s.id)""")
-    assert order == ["settings-dashboard-panel", "settings-workspace-panel", "settings-event-panel"], order
+    assert order == ["settings-dashboard-panel", "settings-workspace-panel", "settings-event-panel",
+                     "settings-time-panel"], order
 
 
 def main():

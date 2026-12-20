@@ -1,6 +1,6 @@
 # bopOS OSC Contract
 
-**Version 1.28** — in progress; base ratified 2026-07-07; latest revision 2026-12-09. The
+**Version 1.29** — in progress; base ratified 2026-07-07; latest revision 2026-12-20. The
 complete amendment record is in
 [§15 Revision history](#15-revision-history).
 
@@ -324,7 +324,8 @@ keyword is the patch author's foot-gun to avoid.
 
 ## 4. Ports and transport
 
-Ten ports; UDP 5552 added in v1.23, TCP 5552 in v1.28. The five LAN ports,
+Ten ports; UDP 5552 added in v1.23, TCP 5552 in v1.28; the dashboard's optional NTP
+port (UDP 123 by default, §4.4) added in v1.29. The five LAN ports,
 one of them TCP, are the public contract; the five localhost ports are one device's internal plumbing. As of
 v1.2 **`bopos.py` is the node's only LAN citizen**: it alone binds 6660 and
 sends on 5550 and the leased development stream port 5551. Engines — PD
@@ -339,6 +340,7 @@ helper-death, and production-macOS N=1 gates passed, 2026-07-12.)
 | 5551 | dashboard | bopos.py | LAN unicast: leased development IO value streams to the requesting dashboard (§6) |
 | 5552/UDP | dashboard | outside OSC apps, any source | LAN input; dashboard translates and stamps for the active execution target (§4.3) |
 | 5552/TCP | dashboard | OSCQuery clients | LAN, HTTP: read-only description of the outside-app input (§4.3) |
+| 123 (configurable) | dashboard, only while Settings → Time server serves | NTP clients (chrony on nodes) | LAN, NTP: the host's time, off by default (§4.4) |
 | 6660 | bopos.py (sole binder) | dashboard | LAN broadcast, dash → fleet |
 | 6661 | engine (`[bopos]` in PD, OSCdefs in SC, …) | bopos.py | localhost: the selector-stripped engine surface (§4.2) |
 | 6662 | engine | io/main.py; dashboard editor input | localhost: peripheral streams and control replies |
@@ -664,6 +666,45 @@ it or else the declared default; for `all` or a group, the value every member Se
 and none when they differ; in Patch Edit, the editor's values on `all` and `0` and none
 elsewhere. A parameter an LFO or a loop is driving carries none, and neither does one whose
 stored value is unknown or falls outside its published RANGE.
+
+
+### 4.4 Time service (NTP)
+
+The dashboard can serve its host's time over NTP (RFC 5905), so that nodes
+running an NTP client such as chrony can keep their system clocks with the
+dashboard's on a network with no internet. **Off by default:** with serving off
+nothing binds. Settings → Time server turns it on and chooses the UDP port,
+**123** unless the operator names another; the choice is kept in the host
+settings file. The listener binds every interface, whatever `--host` says. A
+port that cannot be bound is logged and shown in that Settings section; the
+rest of the dashboard is unaffected.
+
+The responder answers mode 3 (client) requests of versions 1–4 with one mode 4
+(server) reply in the client's version, echoing its poll and returning its
+transmit timestamp as the originate timestamp. It ignores every other mode
+(symmetric, broadcast, control, private) and packets shorter than 48 bytes, so
+it never answers control queries or amplifies traffic. Replies carry leap
+indicator 0, stratum 10 and reference ID 127.127.1.1 (a local clock that
+synchronises to nothing upstream; a real upstream source of lower stratum wins
+where a client has one), precision 2⁻²⁰ s, root delay 0 and root dispersion
+about 1 ms. The receive timestamp is the kernel's arrival time for the
+datagram where the platform gives one (`SO_TIMESTAMP`); the transmit timestamp
+is read just before the reply is sent. Basic mode only: no interleaved mode,
+authentication or extension fields; a request's extension fields or MAC are
+ignored.
+
+**Smooth clock** (Settings → Time server, **on** by default) chooses the
+timescale served. On, the dashboard serves a clock of its own: the host's
+monotonic clock plus an offset. It starts at wall time when the dashboard
+starts and again whenever serving is turned on (no client follows it yet),
+and then slews toward the host's wall clock at no more than 500 ppm,
+so a client never sees it step, even when the wall clock steps (a 1 s wall
+step takes about 33 minutes to absorb). Off, it serves the host's wall clock
+as it is, steps included. Turning it off serves wall time from the next
+reply, a step of whatever gap remained; turning it on starts again at wall
+time. Settings shows the current gap between the two. Nodes and the OSC wire
+are unchanged by this section: what a node does with the time is its NTP
+client's configuration.
 
 ## 5. Identity, assignment, persistence
 
@@ -1585,3 +1626,4 @@ revision are not part of this repository.
 | 1.27 | 2026-11-24 | Unsolicited `/os/io <uid> <io-json>` (§6, §11): the node announces each change to its cached IO object, LAN broadcast to 5550 beside `/os/io-error`, so a host's copy can't stay stale after engine-start creation. Wi-Fi outcome report (§6): after an `applied` `wifi-config` push, once the helper has exited, the node sends its full `/os/report` to the requester, so the host sees the observed Wi-Fi state rather than the requested one the receipt carries. No Wi-Fi country (§6): a node never sets or reads the regulatory domain, so the `wifi-config` request's `country` becomes optional and ignored, and the `wifi` object drops `country` (consumers accept it present or absent). A v1.0.0 node still requires `country` in the request and re-sets the domain when it differs, so a current dashboard sends it the country that node last reported, and a current node none. Held master (§4.1, §4.2, §5, §10; 2026-11-25): a node keeps the last master it heard and stores it under `os.master` on a persistent host; a starting engine gets the stored value in its launch run context (PD `bopos-master` in `-send`, other engines `BOPOS_MASTER`) and the held value after `/config` and on engine-ready replay for each new engine instance; a node that has heard none sends none, leaving the engine's 1.0. A dashboard sends `/all/os/master` when any device appears, bound or not. No wire shape changes. Provision report (§6, 2026-11-25): `/os/report` gains the optional `provision` object, installed and required provision levels, so a host can say when a node needs provisioning again. Ordered controls (§8, 2026-11-29): one `controls` list replaces `params` and `events`; an event carries `kind: "event"`. The two-array form still loads, changed saves normalize to `controls`, and no-change saves preserve bytes. Order is presentation only; addresses, planes and the parameter-schema fingerprint stay unchanged. The `controls` form requires v1.1.0 nodes: a v1.0.0 node silently reads it as no declared parameters, passes `/p/*` raw without fades, loops or LFOs, and keeps no static values for engine-ready replay. Update all nodes before saving patches in the editor or pushing a `controls` manifest; legacy two-array manifests work on both releases. The other additions remain compatible: old nodes send neither announcement and old hosts ignore `/os/io` and take the report as any other. Outside points (§4.3, 2026-12-04): outside points no longer hand back to the dashboard after two seconds of silence. The last sender keeps the fleet's points until the operator takes them back in the Seats tab; catch-up carries the set last sent. Dashboard behaviour only; nodes and wire forms are unchanged. Point aliases (§3, §4.3, 2026-12-04): the input port accepts `/point` and `/pt` and forwards `/pt` to the fleet; nodes keep handling only `/pt`. | Bob, 2026-11-24: "option A."; "W1, fold into 1.27"; "pis shouldn't care" about country. Held master: Bob, 2026-11-25, "let's go with option A". Provision report: Bob, 2026-11-25, "Let's add node reporting its provision level". Ordered controls: Bob, 2026-11-29, option (a), legacy loading retained. Outside points: Bob, 2026-12-04, on the design: "design looks good", with every recommendation ratified, including the driver keeping the points. Point aliases: Bob, 2026-12-04, "/point is fine when controlling bopOS (ie from qtable). /pt shorthand should still work. boxes only need /pt." |
 | 1.28 | 2026-12-06 | OSCQuery self-description of the outside input (§4, §4.3, §8): the dashboard serves a read-only HTTP/JSON tree of the addresses the input accepts on TCP 5552, on every interface (`--oscquery-port` overrides it for tests), beside the UDP input. Every listed target (`all`, each group by name, each Seat by number) has the same subtree at `/<target>/<identity>`, with parameters and events together in manifest tree order; identities are unique across both planes and cannot start with a reserved segment (`os`, `io`, `sync`, `e`, `p`). The published types are part of the contract. No WebSocket or LISTEN. The listener advertises its bound port over mDNS (`_oscjson._tcp.local.`, instance `bopOS`, renamed on a clash); `--no-oscquery-mdns` disables advertising for tests. An advertisement failure is a notice, and HTTP and UDP keep working. `pt` and `point` become reserved group names, repaired through the existing adoption notice. A parameter, event or event field may carry an optional one-line `description` (§8). The outside input's UDP wire is unchanged. Nodes on this release refuse a manifest with an identity shared across parameters and events or a reserved first segment (`os`, `io`, `sync`, `e`, `p`); v1.1.0 nodes accept the same manifest. `tools/simfleet.py` and device wire forms do not change. Added 2026-12-09, before release (`18-oscquery-argument-names`, at Bob's word): every method and overload carries `ARGUMENT_NAMES`, one name per type tag, and HOST_INFO advertises it in EXTENSIONS (§4.3); the UDP wire is unchanged. | Bob, ratified 2026-12-06 |
 | 1.28 am. | 2026-12-16 | Editorial (§6 fetch): the asset diff check may trust a node's stored per-file sha256 while the file's stat signature is unchanged, as the inventory fingerprint already does, instead of re-reading every file before a fetch. No wire change. | Bob, 2026-12-16 ("let's go with steps 1-3 first") |
+| 1.29 | 2026-12-20 | Dashboard time service (§4, §4.4): the dashboard can answer NTP client requests with its host's time on a UDP port, 123 unless Settings names another, so nodes' NTP clients can follow it offline. Off by default: with serving off nothing binds, and updating changes nothing until an operator turns it on. Mode 3 requests only, basic mode, stratum 10, kernel receive timestamps where available. Smooth clock (on by default) serves the dashboard's own timescale, slewed toward wall time at up to 500 ppm and never stepped; off serves the wall clock. No OSC wire, node or engine change. | Bob, 2026-12-20: serving off by default; port 123 by default, configurable; Smooth clock on by default |

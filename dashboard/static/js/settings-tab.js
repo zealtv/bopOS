@@ -2,7 +2,8 @@
    (`host_*`, `osc_contract_version`, `storage_schema`), the theme picker (theme.js),
    the workspace (`state.workspace`; counts and sizes from ws `workspace_summary`,
    asked for when the location changes and when the tab opens) and the
-   installation's event lead time (`event_lead_ms`, ws `set_event_lead`). */
+   installation's event lead time (`event_lead_ms`, ws `set_event_lead`) and the
+   time server (`state.time_server`, ws `set_time_server`). */
 (function () {
   const $id = (id) => document.getElementById(id);
   const set = (id, value, fallback = "—") => {
@@ -121,7 +122,59 @@
     set("settings-schema", state.storage_schema);
     const lead = $id("event-lead-ms");
     if (lead && document.activeElement !== lead) lead.value = Number(state.event_lead_ms ?? 500);
+    if (state.time_server) renderTimeServer(state.time_server);
   }
+
+  function timeStatusText(info) {
+    if (info.status === "serving") return `serving on UDP ${info.bound_port}`;
+    if (info.status === "error") return `⚠ ${info.error}`;
+    return "off";
+  }
+
+  let timeServer = null;
+
+  function renderTimeServer(info) {
+    timeServer = info;
+    const serve = $id("time-serve");
+    if (serve) serve.checked = Boolean(info.serve);
+    const port = $id("time-port");
+    if (port && document.activeElement !== port) port.value = Number(info.port ?? 123);
+    const status = $id("time-status");
+    if (status) {
+      status.textContent = timeStatusText(info);
+      status.dataset.status = info.status;
+    }
+    const smooth = $id("time-smooth");
+    if (smooth) smooth.checked = Boolean(info.smooth);
+    set("time-smooth-note", info.smooth
+      ? "serves the dashboard's own clock, which follows wall time at up to 500 ppm and never jumps"
+      : "serves this host's wall clock as it is, steps included", "");
+    const gap = gapText(info.gap_ns);
+    set("time-gap", gap.value);
+    set("time-gap-note", gap.note, "");
+  }
+
+  // Served minus wall time, in the largest unit that keeps it readable.
+  // At rest it wanders by a few µs (clock granularity and read timing), so
+  // anything under 50 µs reads as in step rather than flickering.
+  const IN_STEP_NS = 50000;
+  function gapText(ns) {
+    if (ns === null || ns === undefined) return {value: "—", note: "Smooth clock is off: served time is wall time"};
+    const size = Math.abs(ns);
+    if (size < IN_STEP_NS) return {value: `${Math.round(size / 1e3)} µs`, note: "in step with wall time"};
+    let value;
+    if (size < 1e6) value = `${Math.round(size / 1e3)} µs`;
+    else if (size < 1e9) value = `${(size / 1e6).toFixed(3)} ms`;
+    else value = `${(size / 1e9).toFixed(3)} s`;
+    return {value, note: ns < 0 ? "behind wall time, catching up" : "ahead of wall time, easing back"};
+  }
+
+  // The gap moves every second; ask for it only while Settings shows.
+  function askTimeStatus() {
+    const panel = $id("tab-settings");
+    if (panel && !panel.hidden && document.visibilityState === "visible") ws.send("time_server_status", {});
+  }
+  setInterval(askTimeStatus, 1000);
 
   const lead = $id("event-lead-ms");
   if (lead) {
@@ -132,9 +185,29 @@
     });
   }
 
+  $id("time-serve")?.addEventListener("change", (event) => {
+    ws.send("set_time_server", {serve: event.target.checked});
+  });
+  $id("time-smooth")?.addEventListener("change", (event) => {
+    ws.send("set_time_server", {smooth: event.target.checked});
+  });
+  const timePort = $id("time-port");
+  if (timePort) {
+    timePort.addEventListener("change", () => {
+      const port = Math.trunc(Number(timePort.value));
+      if (!(port >= 1 && port <= 65535)) {
+        timePort.value = Number(timeServer?.port ?? 123);
+        return;
+      }
+      timePort.value = port;
+      ws.send("set_time_server", {port});
+    });
+  }
+
   $id("settings-workspace-open")?.addEventListener("click", () => ws.send("open_workspace", {}));
 
   ws.on("state", render);
+  ws.on("time_server_status", renderTimeServer);
   ws.on("workspace_summary", (summary) => {
     workspaceSummary = summary;
     renderWorkspace();
